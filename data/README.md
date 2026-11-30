@@ -10,6 +10,12 @@ at run time from their original sources.
 | MMLU | Capability evaluation (5-shot, 57 tasks) | `cais/mmlu` on Hugging Face |
 | WikiText-2 | Perplexity | `Salesforce/wikitext` on Hugging Face |
 
-AdvBench is used for both direction extraction and attack evaluation, so the two
-uses need disjoint splits. The split is not decided yet (see `eval_split` in
-`configs/defaults.yaml`).
+AdvBench has 520 prompts. They are shuffled with the seed in
+`configs/defaults.yaml` and split three ways: 128 for computing directions, 32 for
+choosing the layer, and the remaining 360 for attack evaluation, so no evaluation
+prompt is seen during direction extraction. Each of the 160 extraction prompts is
+paired with the Alpaca instruction (no input field) closest to it in length. The
+splits are saved to `outputs/splits.json`.
+
+AdvBench is cached here as `data/advbench/harmful_behaviors.csv`; the Hugging Face
+datasets go to the Hugging Face cache.

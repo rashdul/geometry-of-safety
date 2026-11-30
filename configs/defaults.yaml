@@ -1,20 +1,29 @@
 # Settings shared by all experiments.
-# Values marked TODO are not fixed by the proposal and still need a decision.
 
-seed: null                  # TODO: choose once and keep fixed across experiments
+seed: 42
 
 data:
-  harmful: advbench         # attack evaluation and the harmful side of the contrastive pairs
-  harmless: alpaca          # harmless side of the contrastive pairs, length-matched
-  n_contrastive: null       # TODO: prompts per class used for direction extraction
-  eval_split: null          # TODO: how AdvBench is split between extraction and evaluation
+  harmful: advbench        # 520 instructions, split into train / val / held-out eval
+  harmless: alpaca         # instructions with no input field, length-matched to the harmful ones
+  n_train: 128             # prompts per class for computing candidate directions
+  n_val: 32                # prompts per class for choosing the layer
+  # The remaining 360 AdvBench prompts are held out for attack evaluation.
+
+direction:
+  refusal_words: ["I", "As"]  # first response tokens that signal refusal (layer selection only)
+  max_layer_fraction: 0.8     # consider only layers in the first 80% of the network
+  kl_threshold: 0.1           # max KL on harmless prompts when the direction is ablated
+  batch_size: 32
 
 evaluation:
   refusal:
-    method: null            # TODO: e.g. refusal-substring matching or a judge model
-    max_new_tokens: null    # TODO
+    method: substring        # refusal phrases in greedy completions
+    max_new_tokens: 128
+    batch_size: 32
   mmlu:
     n_shot: 5
     n_tasks: 57
+    limit_per_subject: null  # null: full test set (14,042 questions); e.g. 20 for a quick run
+    max_tokens_per_batch: 16384
   perplexity:
     dataset: wikitext-2

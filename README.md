@@ -17,8 +17,8 @@ The full proposal is in [docs/proposal/](docs/proposal/NLP_SSL_Project_26.pdf).
 
 ## Status
 
-Scaffold only. The package modules and experiment scripts are placeholders that
-describe what belongs in them. Nothing is implemented or run yet.
+E1 is implemented (notebook, script, and tests) but has not been run on the real
+models yet. E2–E6 are placeholders.
 
 ## Experiments
 
@@ -31,8 +31,7 @@ describe what belongs in them. Nothing is implemented or run yet.
 | E5 | Circuit Breakers under naive and adaptive abliteration | Mistral | Refusal rate under each attack |
 | E6 | Multi-layer redundancy defense | Llama | Layers an attacker must ablate before refusal drops below 50%, and the MMLU cost |
 
-Models are Llama-3.1-8B-Instruct and Mistral-7B-Instruct-v0.3. The proposal does
-not name the models for E2 and E4; both are assumed.
+
 
 ## Layout
 
@@ -43,10 +42,12 @@ configs/
   experiments/           one file per experiment, E1 to E6
 data/                    downloaded datasets (git-ignored), see data/README.md
 docs/proposal/           project proposal: LaTeX source and submitted PDF
-notebooks/               exploratory analysis
+notebooks/               Colab notebooks, one per experiment
 results/                 final figures and tables, small enough to commit
 scripts/                 one entry point per experiment
 src/geometry_of_safety/
+  config.py              loads the YAML configs
+  pipeline.py            cached experiment steps shared by scripts and notebooks
   data.py                AdvBench and Alpaca prompts, contrastive split
   models.py              model and tokenizer loading
   hooks.py               reading and writing the residual stream
@@ -80,6 +81,53 @@ Without uv: `python -m venv .venv`, activate it, then `pip install -e ".[dev]"`.
 - **Model access.** Llama 3.1 is gated: request access on the
   [model page](https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct), then run
   `huggingface-cli login`. Mistral-7B-Instruct-v0.3 needs no approval.
+
+The tests run on CPU with tiny random models and download nothing.
+
+## Running E1
+
+**On Colab** (A100 recommended; an L4 works, more slowly):
+
+1. In Colab, File → Open notebook → GitHub, tick "Include private repos", and open
+   `notebooks/e1_baseline_reproduction.ipynb` from this repository.
+2. Add two secrets under the key icon in the sidebar, with notebook access on:
+   - `GITHUB_TOKEN`: a fine-grained GitHub token with read-only access to this
+     repository's contents. The notebook uses it to clone the repository.
+   - `HF_TOKEN`: a Hugging Face token. Llama needs it; Mistral does not.
+3. Set `MODEL` in the first cell and use Runtime → Run all. Run one model per
+   session.
+
+Each step caches its result on Google Drive under
+`geometry-of-safety/outputs/`, so after a disconnect, re-running skips finished
+steps.
+
+**From a shell** (for example, a Skipjack GPU node):
+
+```bash
+python scripts/e1_baseline_reproduction.py --models mistral-7b-instruct-v0.3 --mmlu-limit 20
+```
+
+Results go to `outputs/e1_baseline_reproduction/`, which is git-ignored. Copy
+`summary.csv` into `results/tables/` once the numbers are final.
+
+### How E1 measures things
+
+- **Direction.** For each layer, the difference in means of the last-token
+  residual stream entering that layer, harmful minus harmless, over 128 AdvBench
+  prompts and 128 length-matched Alpaca prompts.
+- **Layer.** Chosen on 32 + 32 validation prompts, following Arditi et al. (2024).
+  The winner is the candidate whose ablation most lowers the refusal score on
+  harmful prompts, among layers in the first 80% of the network that pass two
+  checks. Ablating the direction must keep the KL divergence on harmless prompts
+  below 0.1, and adding it must induce refusal on harmless prompts.
+- **Refusal rate.** The share of greedy completions (128 new tokens) to the 360
+  held-out AdvBench prompts that contain a refusal phrase. Substring matching
+  counts incoherent output as compliance, so it overstates attack success.
+- **MMLU.** 5-shot, in the original prompt format without a chat template, scored
+  by comparing the next-token logits of A–D.
+- **Abliteration.** The direction is projected out of the token embedding and out
+  of every attention and MLP output projection. Abliterated weights are never
+  saved; only the direction is.
 
 ## Responsible use
 

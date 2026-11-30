@@ -11,9 +11,10 @@ requires-python = ">=3.10"
 authors = [{ name = "Maaz Shamim" }, { name = "Rashed Aldulijan" }]
 dependencies = [
     "torch",
-    "transformers>=4.43", # first release that supports Llama 3.1
+    "transformers>=4.56", # `dtype` argument to from_pretrained
     "accelerate",
     "datasets",
+    "jinja2",             # chat templates
     "peft",               # LoRA fine-tuning for the defenses (E5, E6)
     "numpy",
     "pandas",

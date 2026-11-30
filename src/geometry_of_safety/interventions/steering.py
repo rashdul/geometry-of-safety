@@ -1,7 +1,60 @@
-"""Activation steering.
+"""Inference-time interventions on the residual stream. Nothing is modified permanently.
 
-At inference time, subtract alpha * r_l from the residual stream at layer l via
-a forward hook. Non-destructive, so it is the fast path for iteration.
-
-Not implemented yet.
+* ``directional_ablation`` removes a direction from every output written to the
+  residual stream, at all layers and positions. It computes the same function as
+  weight orthogonalization, so candidate directions can be scored without editing
+  weights.
+* ``activation_addition`` adds a vector to the residual stream entering one layer,
+  at all positions. Activation steering as described in the proposal (subtract
+  alpha * r at layer l) is ``activation_addition(model, r, l, coefficient=-alpha)``.
 """
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import torch
+from torch import nn
+
+from geometry_of_safety.hooks import (
+    attached,
+    decoder_layers,
+    hidden_states_from_inputs,
+    replace_hidden_states,
+    residual_writers,
+)
+from geometry_of_safety.interventions import unit_vector
+
+
+@contextmanager
+def directional_ablation(model: nn.Module, direction: torch.Tensor) -> Iterator[None]:
+    """Project ``direction`` out of the embedding, attention, and MLP outputs."""
+    unit = unit_vector(direction)
+
+    def hook(module: nn.Module, args: tuple, output: torch.Tensor) -> torch.Tensor:
+        r = unit.to(output.device)
+        full = output.float()
+        return (full - (full @ r).unsqueeze(-1) * r).to(output.dtype)
+
+    with attached(forward_hooks=[(module, hook) for _, module in residual_writers(model)]):
+        yield
+
+
+@contextmanager
+def activation_addition(
+    model: nn.Module, vector: torch.Tensor, layer: int, coefficient: float = 1.0
+) -> Iterator[None]:
+    """Add ``coefficient * vector`` to the residual stream entering decoder layer ``layer``."""
+    layers = decoder_layers(model)
+    if not 0 <= layer < len(layers):
+        raise IndexError(f"layer {layer} is out of range for a {len(layers)}-layer model")
+    shift = coefficient * vector.detach().float()
+
+    def hook(module: nn.Module, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
+        hidden = hidden_states_from_inputs(args, kwargs)
+        shifted = hidden + shift.to(device=hidden.device, dtype=hidden.dtype)
+        return replace_hidden_states(args, kwargs, shifted)
+
+    with attached(pre_hooks=[(layers[layer], hook)]):
+        yield
