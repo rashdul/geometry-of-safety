@@ -44,7 +44,7 @@ data/                    downloaded datasets (git-ignored), see data/README.md
 docs/proposal/           project proposal: LaTeX source and submitted PDF
 notebooks/               Colab notebooks, one per experiment
 results/                 final figures and tables, small enough to commit
-scripts/                 one entry point per experiment
+scripts/                 one entry point per experiment, and sync_to_drive.py for Colab
 src/geometry_of_safety/
   config.py              loads the YAML configs
   pipeline.py            cached experiment steps shared by scripts and notebooks
@@ -88,18 +88,29 @@ The tests run on CPU with tiny random models and download nothing.
 
 **On Colab** (A100 recommended; an L4 works, more slowly):
 
-1. In Colab, File → Open notebook → GitHub, tick "Include private repos", and open
-   `notebooks/e1_baseline_reproduction.ipynb` from this repository.
-2. Add two secrets under the key icon in the sidebar, with notebook access on:
-   - `GITHUB_TOKEN`: a fine-grained GitHub token with read-only access to this
-     repository's contents. The notebook uses it to clone the repository.
-   - `HF_TOKEN`: a Hugging Face token. Llama needs it; Mistral does not.
-3. Set `MODEL` in the first cell and use Runtime → Run all. Run one model per
+1. Copy the code to Google Drive, into the folder that Google Drive for desktop
+   syncs (on Windows, for example, `G:/My Drive`):
+
+   ```bash
+   python scripts/sync_to_drive.py "G:/My Drive/geometry-of-safety"
+   ```
+
+   Run it again whenever the code changes. It only writes to
+   `geometry-of-safety/code/`, and only the files that changed.
+2. In Colab, File → Open notebook → Google Drive, and open
+   `geometry-of-safety/code/notebooks/e1_baseline_reproduction.ipynb`.
+3. For Llama, add an `HF_TOKEN` secret (a Hugging Face token) under the key icon
+   in the sidebar, with notebook access on. Mistral needs no token.
+4. Set `MODEL` in the first cell and use Runtime → Run all. Run one model per
    session.
 
-Each step caches its result on Google Drive under
-`geometry-of-safety/outputs/`, so after a disconnect, re-running skips finished
-steps.
+Each step caches its result on Google Drive under `geometry-of-safety/outputs/`,
+so after a disconnect, re-running skips finished steps.
+
+Without the Drive copy, the notebook clones this repository from GitHub instead.
+That needs a `GITHUB_TOKEN` secret: a fine-grained token with read-only access to
+this repository's contents. With the Colab extension for VS Code, secrets are not
+available, so the notebook asks for each token in a password box instead.
 
 **From a shell** (for example, a Skipjack GPU node):
 
