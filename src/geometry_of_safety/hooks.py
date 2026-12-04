@@ -7,7 +7,7 @@ output projection (``mlp.down_proj``). Llama, Mistral, and Qwen2 share this layo
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -42,6 +42,21 @@ def residual_writers(model: nn.Module) -> list[tuple[str, nn.Module]]:
                 f"Layer {i} of {type(model).__name__} has no self_attn.o_proj or mlp.down_proj"
             ) from error
     return writers
+
+
+def layer_writers(model: nn.Module, layers: Iterable[int]) -> list[tuple[str, nn.Module]]:
+    """The attention and MLP output projections of the given decoder layers (no embedding)."""
+    n_layers = len(decoder_layers(model))
+    chosen = {int(layer) for layer in layers}
+    out_of_range = sorted(layer for layer in chosen if not 0 <= layer < n_layers)
+    if out_of_range:
+        raise IndexError(f"layers {out_of_range} are out of range for a {n_layers}-layer model")
+    keep = {
+        f"layers.{layer}.{suffix}"
+        for layer in chosen
+        for suffix in ("self_attn.o_proj", "mlp.down_proj")
+    }
+    return [(name, module) for name, module in residual_writers(model) if name in keep]
 
 
 def hidden_states_from_inputs(args: tuple, kwargs: dict) -> torch.Tensor:

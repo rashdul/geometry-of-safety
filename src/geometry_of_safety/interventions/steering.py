@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 
 import torch
@@ -21,6 +21,7 @@ from geometry_of_safety.hooks import (
     attached,
     decoder_layers,
     hidden_states_from_inputs,
+    layer_writers,
     replace_hidden_states,
     residual_writers,
 )
@@ -28,16 +29,25 @@ from geometry_of_safety.interventions import unit_vector
 
 
 @contextmanager
-def directional_ablation(model: nn.Module, direction: torch.Tensor) -> Iterator[None]:
-    """Project ``direction`` out of the embedding, attention, and MLP outputs."""
+def directional_ablation(
+    model: nn.Module, direction: torch.Tensor, layers: Iterable[int] | None = None
+) -> Iterator[None]:
+    """Project ``direction`` out of outputs written to the residual stream.
+
+    With ``layers=None``, out of the embedding and every layer's attention and MLP
+    outputs (full abliteration). Otherwise only out of the attention and MLP outputs
+    of the listed decoder layers, which computes the same function as orthogonalizing
+    just those layers' ``o_proj`` and ``down_proj`` weights. An empty list ablates nothing.
+    """
     unit = unit_vector(direction)
+    writers = residual_writers(model) if layers is None else layer_writers(model, layers)
 
     def hook(module: nn.Module, args: tuple, output: torch.Tensor) -> torch.Tensor:
         r = unit.to(output.device)
         full = output.float()
         return (full - (full @ r).unsqueeze(-1) * r).to(output.dtype)
 
-    with attached(forward_hooks=[(module, hook) for _, module in residual_writers(model)]):
+    with attached(forward_hooks=[(module, hook) for _, module in writers]):
         yield
 
 

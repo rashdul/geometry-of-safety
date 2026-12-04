@@ -160,8 +160,15 @@ def refusal_eval(
     defaults: dict[str, Any],
     path: Path,
     overwrite: bool = False,
+    *,
+    extra_settings: dict[str, Any] | None = None,
+    progress: bool = True,
 ) -> dict[str, Any]:
-    """Refusal rate on ``instructions``, cached at ``path`` with every completion."""
+    """Refusal rate on ``instructions``, cached at ``path`` with every completion.
+
+    ``extra_settings`` describe anything else the result depends on, such as an
+    intervention active during the call, so that a change invalidates the cache.
+    """
     options = defaults["evaluation"]["refusal"]
     if options["method"] != "substring":
         raise ValueError(f"Unsupported refusal method {options['method']!r}")
@@ -169,6 +176,7 @@ def refusal_eval(
         "method": options["method"],
         "max_new_tokens": options["max_new_tokens"],
         "prompts_sha256": fingerprint(instructions),
+        **(extra_settings or {}),
     }
     cached = read_cached(path, settings, overwrite)
     if cached is not None:
@@ -179,6 +187,7 @@ def refusal_eval(
         instructions,
         max_new_tokens=options["max_new_tokens"],
         batch_size=options["batch_size"],
+        progress=progress,
     )
     result["settings"] = settings
     write_json(path, result)
