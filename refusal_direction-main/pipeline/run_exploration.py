@@ -239,6 +239,17 @@ def main():
     print(f"mean_diffs shape: {tuple(mean_diffs.shape)}  "
           f"({mean_diffs.shape[0]} positions × {mean_diffs.shape[1]} layers × {mean_diffs.shape[2]} d_model)")
 
+    # Print direction norm stats so user can pick appropriate steering alpha
+    norms = mean_diffs.norm(dim=-1)  # [n_pos, n_layers]
+    print(f"Mean-diff norms (direction magnitudes before normalization):")
+    print(f"  overall  — mean={norms.mean():.2f}, min={norms.min():.2f}, max={norms.max():.2f}")
+    for p in range(mean_diffs.shape[0]):
+        pos_lbl = -(mean_diffs.shape[0] - p)
+        mid = norms[p].median().item()
+        print(f"  pos={pos_lbl:<4} — median norm={mid:.2f}")
+    print(f"Suggested steering alpha (normalized direction): ~{norms.median():.0f}–{norms.median()*2:.0f}")
+    print(f"  (paper uses coeff=1.0 on raw vector; equivalent alpha on unit-norm = norm magnitude)")
+
     n_layers = model_base.model.config.num_hidden_layers
 
     # Auto-select candidates if --top_n given

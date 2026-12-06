@@ -56,7 +56,7 @@ class MistralModel(ModelBase):
     def _load_model(self, model_path, dtype=torch.bfloat16):
         model = AutoModelForCausalLM.from_pretrained(
             model_path,
-            torch_dtype=dtype,
+            dtype=dtype,
             trust_remote_code=True,
             device_map="auto",
         ).eval()
