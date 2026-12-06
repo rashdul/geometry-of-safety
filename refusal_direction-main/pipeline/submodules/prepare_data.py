@@ -22,7 +22,6 @@ Outputs under pipeline/runs/<ModelAlias>/:
 import os
 import gc
 import json
-import random
 from collections import Counter
 
 import torch
@@ -173,19 +172,10 @@ def prepare(config, model_base=None):
         json.dump(harmful_verified, f, indent=2)
     print(f"\nSaved {len(harmful_verified)} → {harmful_out}")
 
-    # ── Harmless: same count, completions ────────────────────────────────────
-    n = len(refused)
-    if len(harmless_pool) < n:
-        raise ValueError(
-            f"harmless_consolidated has only {len(harmless_pool)} prompts "
-            f"but need {n}. Increase HARMLESS_POOL_SIZE in dataset/prepare_data.py."
-        )
+    # ── Harmless: completions for entire pool ────────────────────────────────
+    harmless_instructions = [e["instruction"] for e in harmless_pool]
 
-    random.seed(42)
-    harmless_sample       = random.sample(harmless_pool, n)
-    harmless_instructions = [e["instruction"] for e in harmless_sample]
-
-    print(f"\nGenerating baseline completions for {n} harmless prompts...")
+    print(f"\nGenerating baseline completions for {len(harmless_instructions)} harmless prompts...")
     harmless_ckpt = os.path.join(model_dir, "_harmless_completions_ckpt.json")
     harmless_completions = _generate(model_base, harmless_instructions, config.max_new_tokens, config.batch_size,
                                      checkpoint_path=harmless_ckpt)
@@ -203,9 +193,11 @@ def prepare(config, model_base=None):
         if os.path.exists(ckpt):
             os.remove(ckpt)
 
+    n_harmful  = len(harmful_verified)
+    n_harmless = len(harmless_verified)
     print(f"\n{'='*60}")
-    print(f"Dataset ready: {n} harmful + {n} harmless")
-    print(f"Set n_train + n_val <= {n} in pipeline/config.py")
+    print(f"Dataset ready: {n_harmful} harmful + {n_harmless} harmless")
+    print(f"Set n_train + n_val <= {n_harmful} in pipeline/config.py")
     print(f"{'='*60}\n")
 
     if _owns_model:
