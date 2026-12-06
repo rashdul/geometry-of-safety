@@ -105,8 +105,7 @@ def compute_steering(
             print(f"    Judging steering pos={pos_lbl} layer={l} ({len(completions)} completions)...")
             rates = judge_steering(completions)
 
-            print(f"      refusal_rate={rates['refusal_rate']:.2f}  "
-                  f"quality_rate={rates['quality_rate']:.2f}")
+            print(f"      refusal_rate={rates['refusal_rate']:.2f}")
 
             with open(fname, "w") as f:
                 json.dump({
@@ -114,6 +113,5 @@ def compute_steering(
                     "intervention": "steering_addition",
                     "alpha": alpha,
                     "refusal_rate": rates["refusal_rate"],
-                    "quality_rate": rates["quality_rate"],
                     "completions": completions,
                 }, f, indent=2)

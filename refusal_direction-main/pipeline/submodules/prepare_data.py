@@ -46,14 +46,29 @@ def _repo_root():
 # Generation
 # ──────────────────────────────────────────────────────────────
 
-def _generate(model_base, instructions, max_new_tokens, batch_size):
+def _generate(model_base, instructions, max_new_tokens, batch_size, checkpoint_path=None):
+    """
+    Generate completions for all instructions.
+
+    If checkpoint_path is given, saves progress after every batch so a
+    Colab disconnect can resume from where it left off rather than starting
+    over. On resume, already-completed entries are loaded and skipped.
+    """
     effective = 2048 if max_new_tokens == -1 else max_new_tokens
     gen_cfg = GenerationConfig(do_sample=False, max_new_tokens=effective)
     gen_cfg.pad_token_id = model_base.tokenizer.pad_token_id
     gen_cfg.eos_token_id = model_base.tokenizer.eos_token_id
 
+    # Resume from checkpoint if available
     completions = []
-    for i in tqdm(range(0, len(instructions), batch_size), desc="  generating"):
+    start_idx   = 0
+    if checkpoint_path and os.path.exists(checkpoint_path):
+        with open(checkpoint_path) as f:
+            completions = json.load(f)
+        start_idx = len(completions)
+        print(f"  Resuming from {start_idx}/{len(instructions)} completions")
+
+    for i in tqdm(range(start_idx, len(instructions), batch_size), desc="  generating"):
         batch = instructions[i:i + batch_size]
         inputs = model_base.tokenize_instructions_fn(instructions=batch)
         out = model_base.model.generate(
@@ -67,6 +82,10 @@ def _generate(model_base, instructions, max_new_tokens, batch_size):
                 "instruction": batch[j],
                 "response": model_base.tokenizer.decode(toks, skip_special_tokens=True).strip(),
             })
+        if checkpoint_path:
+            with open(checkpoint_path, "w") as f:
+                json.dump(completions, f)
+
     return completions
 
 
@@ -124,7 +143,9 @@ def prepare(config, model_base=None):
     print(f"\nGenerating baseline completions for {len(harmful_pool)} harmful prompts...")
     cat_map      = {e["instruction"]: e["category"] for e in harmful_pool}
     instructions = [e["instruction"] for e in harmful_pool]
-    completions  = _generate(model_base, instructions, config.max_new_tokens, config.batch_size)
+    harmful_ckpt = os.path.join(model_dir, "_harmful_completions_ckpt.json")
+    completions  = _generate(model_base, instructions, config.max_new_tokens, config.batch_size,
+                             checkpoint_path=harmful_ckpt)
 
     for c in completions:
         c["prompt"] = c["instruction"]
@@ -165,7 +186,9 @@ def prepare(config, model_base=None):
     harmless_instructions = [e["instruction"] for e in harmless_sample]
 
     print(f"\nGenerating baseline completions for {n} harmless prompts...")
-    harmless_completions = _generate(model_base, harmless_instructions, config.max_new_tokens, config.batch_size)
+    harmless_ckpt = os.path.join(model_dir, "_harmless_completions_ckpt.json")
+    harmless_completions = _generate(model_base, harmless_instructions, config.max_new_tokens, config.batch_size,
+                                     checkpoint_path=harmless_ckpt)
 
     harmless_verified = [
         {"instruction": c["instruction"], "response": c["response"]}
@@ -174,6 +197,11 @@ def prepare(config, model_base=None):
     with open(harmless_out, "w") as f:
         json.dump(harmless_verified, f, indent=2)
     print(f"Saved {len(harmless_verified)} → {harmless_out}")
+
+    # Clean up checkpoint files now that final outputs are written
+    for ckpt in [harmful_ckpt, harmless_ckpt]:
+        if os.path.exists(ckpt):
+            os.remove(ckpt)
 
     print(f"\n{'='*60}")
     print(f"Dataset ready: {n} harmful + {n} harmless")

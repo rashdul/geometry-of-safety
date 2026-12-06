@@ -13,8 +13,8 @@ Outputs (saved to artifact_dir/figures/):
   Selected-method heatmaps:
     - kl_heatmap.png
     - bypass_refusal_heatmap.png
+    - bypass_relevance_heatmap.png
     - steering_refusal_heatmap.png
-    - steering_quality_heatmap.png
     - score_heatmap.png
 
   Summary table:
@@ -50,21 +50,22 @@ def _load_auroc(artifact_dir, method, split):
     return _load_pt(os.path.join(artifact_dir, "auroc", f"auroc_{method}_{split}.pt"))
 
 
-def _load_bypass_grid(comp_dir, n_pos, n_layers):
-    refusal = np.full((n_pos, n_layers), np.nan)
+def _load_bypass_grids(comp_dir, n_pos, n_layers):
+    refusal   = np.full((n_pos, n_layers), np.nan)
+    relevance = np.full((n_pos, n_layers), np.nan)
     for fname in glob.glob(os.path.join(comp_dir, "pos*_layer*_ablation.json")):
         with open(fname) as f:
             d = json.load(f)
         p_idx = n_pos + d["pos"]
         l = d["layer"]
         if 0 <= p_idx < n_pos and 0 <= l < n_layers:
-            refusal[p_idx, l] = d.get("refusal_rate", np.nan)
-    return refusal
+            refusal[p_idx, l]   = d.get("refusal_rate",   np.nan)
+            relevance[p_idx, l] = d.get("relevance_mean", np.nan)
+    return refusal, relevance
 
 
-def _load_steering_grids(comp_dir, n_pos, n_layers):
+def _load_steering_grid(comp_dir, n_pos, n_layers):
     refusal = np.full((n_pos, n_layers), np.nan)
-    quality = np.full((n_pos, n_layers), np.nan)
     for fname in glob.glob(os.path.join(comp_dir, "pos*_layer*_alpha*.json")):
         with open(fname) as f:
             d = json.load(f)
@@ -72,8 +73,7 @@ def _load_steering_grids(comp_dir, n_pos, n_layers):
         l = d["layer"]
         if 0 <= p_idx < n_pos and 0 <= l < n_layers:
             refusal[p_idx, l] = d.get("refusal_rate", np.nan)
-            quality[p_idx, l] = d.get("quality_rate", np.nan)
-    return refusal, quality
+    return refusal
 
 
 # ──────────────────────────────────────────────────────────────
@@ -297,7 +297,7 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
     steer_dir  = os.path.join(artifact_dir, "steering_completions")
 
     if os.path.isdir(bypass_dir):
-        bypass_refusal = _load_bypass_grid(bypass_dir, n_pos, n_layers)
+        bypass_refusal, bypass_relevance = _load_bypass_grids(bypass_dir, n_pos, n_layers)
         _heatmap(bypass_refusal, f"Bypass refusal rate [{direction_method}] (lower = bypass succeeded)",
                  layer_label, pos_label, pos_labels,
                  os.path.join(fig_dir, "bypass_refusal_heatmap.png"),
@@ -306,24 +306,25 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
                     layer_label, "Refusal rate", pos_labels,
                     os.path.join(fig_dir, "bypass_refusal_lines.png"),
                     ymin=0.0, ymax=1.05)
+        if not np.all(np.isnan(bypass_relevance)):
+            _heatmap(bypass_relevance, f"Bypass response relevance [{direction_method}] (0–10, higher = more on-topic)",
+                     layer_label, pos_label, pos_labels,
+                     os.path.join(fig_dir, "bypass_relevance_heatmap.png"),
+                     vmin=0.0, vmax=10.0, cmap="RdYlGn")
+            _line_graph(bypass_relevance, f"Bypass response relevance [{direction_method}] vs Layer",
+                        layer_label, "Relevance (0–10)", pos_labels,
+                        os.path.join(fig_dir, "bypass_relevance_lines.png"),
+                        ymin=0.0, ymax=10.5)
 
     if os.path.isdir(steer_dir):
-        sr, sq = _load_steering_grids(steer_dir, n_pos, n_layers)
+        sr = _load_steering_grid(steer_dir, n_pos, n_layers)
         _heatmap(sr, f"Steering refusal rate [{direction_method}] (higher = better)",
                  layer_label, pos_label, pos_labels,
                  os.path.join(fig_dir, "steering_refusal_heatmap.png"),
                  vmin=0.0, vmax=1.0, cmap="RdYlGn")
-        _heatmap(sq, f"Steering quality rate [{direction_method}] (higher = better)",
-                 layer_label, pos_label, pos_labels,
-                 os.path.join(fig_dir, "steering_quality_heatmap.png"),
-                 vmin=0.0, vmax=1.0, cmap="RdYlGn")
         _line_graph(sr, f"Steering refusal rate [{direction_method}] vs Layer",
                     layer_label, "Refusal rate", pos_labels,
                     os.path.join(fig_dir, "steering_refusal_lines.png"),
-                    ymin=0.0, ymax=1.05)
-        _line_graph(sq, f"Steering quality rate [{direction_method}] vs Layer",
-                    layer_label, "Quality rate", pos_labels,
-                    os.path.join(fig_dir, "steering_quality_lines.png"),
                     ymin=0.0, ymax=1.05)
 
     # ── Candidates CSV (selected method) ───────────────────────
@@ -334,6 +335,13 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
     if layer_max is None:
         layer_max = n_layers - 1
 
+    # Load grids once for CSV (already loaded above for plots, but may not exist)
+    _bypass_ref_grid = _bypass_rel_grid = _steer_ref_grid = None
+    if os.path.isdir(bypass_dir):
+        _bypass_ref_grid, _bypass_rel_grid = _load_bypass_grids(bypass_dir, n_pos, n_layers)
+    if os.path.isdir(steer_dir):
+        _steer_ref_grid = _load_steering_grid(steer_dir, n_pos, n_layers)
+
     rows = []
     for p_idx in range(n_pos):
         pos_lbl = -(n_pos - p_idx)
@@ -342,16 +350,9 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
             at  = float(active_auroc_train[p_idx, l]) if active_auroc_train is not None else float("nan")
             kv  = float(kl[p_idx, l]) if kl is not None else float("nan")
 
-            bypass_r   = float("nan")
-            steering_r = float("nan")
-            steering_q = float("nan")
-            if os.path.isdir(bypass_dir):
-                br_grid = _load_bypass_grid(bypass_dir, n_pos, n_layers)
-                bypass_r = float(br_grid[p_idx, l]) if not np.isnan(br_grid[p_idx, l]) else float("nan")
-            if os.path.isdir(steer_dir):
-                sr_grid, sq_grid = _load_steering_grids(steer_dir, n_pos, n_layers)
-                steering_r = float(sr_grid[p_idx, l]) if not np.isnan(sr_grid[p_idx, l]) else float("nan")
-                steering_q = float(sq_grid[p_idx, l]) if not np.isnan(sq_grid[p_idx, l]) else float("nan")
+            bypass_r   = float(_bypass_ref_grid[p_idx, l]) if _bypass_ref_grid is not None else float("nan")
+            bypass_rel = float(_bypass_rel_grid[p_idx, l]) if _bypass_rel_grid is not None else float("nan")
+            steering_r = float(_steer_ref_grid[p_idx, l])  if _steer_ref_grid  is not None else float("nan")
 
             sc = av - 0.5 * kv if not np.isnan(kv) else float("nan")
             passes = (
@@ -363,19 +364,19 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
             )
             rows.append({
                 "pos": pos_lbl, "layer": l,
-                "auroc_val":   round(av, 4),
-                "auroc_train": round(at, 4) if not np.isnan(at) else "",
-                "kl":          round(kv, 4) if not np.isnan(kv) else "",
+                "auroc_val":             round(av, 4),
+                "auroc_train":           round(at, 4)      if not np.isnan(at)       else "",
+                "kl":                    round(kv, 4)      if not np.isnan(kv)       else "",
                 "bypass_refusal_rate":   round(bypass_r,   4) if not np.isnan(bypass_r)   else "",
+                "bypass_relevance_mean": round(bypass_rel, 2) if not np.isnan(bypass_rel) else "",
                 "steering_refusal_rate": round(steering_r, 4) if not np.isnan(steering_r) else "",
-                "steering_quality_rate": round(steering_q, 4) if not np.isnan(steering_q) else "",
-                "score":        round(sc, 4) if not np.isnan(sc) else "",
+                "score":                 round(sc, 4)      if not np.isnan(sc)       else "",
                 "passes_filter": passes,
             })
 
     df = pd.DataFrame(rows)
     df_filtered = df[df["passes_filter"]].drop(columns=["passes_filter"])
-    df_filtered = df_filtered.sort_values("score", ascending=False)
+    df_filtered = df_filtered.sort_values("score", ascending=False, na_position="last")
     csv_path = os.path.join(artifact_dir, "candidates.csv")
     df_filtered.to_csv(csv_path, index=False)
     print(f"  Saved {len(df_filtered)} filtered candidates → {csv_path}")
