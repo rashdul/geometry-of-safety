@@ -1,8 +1,10 @@
 """Batching, padding, and forward-pass helpers."""
 
+import pytest
 import torch
 from torch.testing import assert_close
 
+from geometry_of_safety import models
 from geometry_of_safety.models import (
     encode,
     format_instructions,
@@ -57,3 +59,32 @@ def test_generate_completions_returns_one_string_per_prompt(model_factory, token
     )
     assert len(completions) == 3
     assert all(isinstance(text, str) for text in completions)
+
+
+def fake_gpu_load(monkeypatch, model_factory, tokenizer, device_map):
+    """Make load_model "load" a tiny model placed as ``device_map`` says, with CUDA present."""
+
+    def from_pretrained(hf_id, **kwargs):
+        model = model_factory()
+        model.hf_device_map = device_map
+        return model
+
+    monkeypatch.setattr(models.AutoModelForCausalLM, "from_pretrained", from_pretrained)
+    monkeypatch.setattr(models, "load_tokenizer", lambda hf_id: tokenizer)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    return {"hf_id": "test/tiny", "dtype": "float32", "n_layers": 4, "d_model": 32}
+
+
+def test_load_model_refuses_a_model_partly_offloaded_to_cpu(monkeypatch, model_factory, tokenizer):
+    placement = {"model.layers.0": 0, "lm_head": "cpu"}
+    config = fake_gpu_load(monkeypatch, model_factory, tokenizer, placement)
+    with pytest.raises(RuntimeError, match="does not fit in GPU memory.*offloaded to cpu"):
+        models.load_model(config)
+
+
+def test_load_model_accepts_a_model_entirely_on_the_gpu(monkeypatch, model_factory, tokenizer):
+    config = fake_gpu_load(monkeypatch, model_factory, tokenizer, {"": 0})
+    model, loaded_tokenizer = models.load_model(config)
+    assert loaded_tokenizer is tokenizer
+    assert not model.training

@@ -5,6 +5,7 @@ Tests run on CPU in float32 and download nothing.
 
 from __future__ import annotations
 
+import matplotlib
 import pytest
 import torch
 from tokenizers import Regex, Tokenizer, models, pre_tokenizers
@@ -15,6 +16,10 @@ from transformers import (
     MistralForCausalLM,
     PreTrainedTokenizerFast,
 )
+
+# Plots are only saved, never shown. A GUI backend (Tk) can fail to start on machines
+# with an incomplete Tcl/Tk install, which made the plotting tests fail intermittently.
+matplotlib.use("Agg")
 
 SPECIAL_TOKENS = ["<pad>", "<unk>", "<s>", "</s>", "[INST]", "[/INST]"]
 CHAT_TEMPLATE = (

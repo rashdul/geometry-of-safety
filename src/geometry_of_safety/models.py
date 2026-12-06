@@ -50,11 +50,30 @@ def load_model(model_config: dict[str, Any], device_map: str | dict = "auto"):
     """Load the model and tokenizer described by a configs/models/*.yaml mapping."""
     hf_id = model_config["hf_id"]
     tokenizer = load_tokenizer(hf_id)
+    # use_kernels=False: transformers 5 otherwise swaps in Hugging Face Hub kernels for
+    # RMSNorm and rotary embeddings whenever the `kernels` package is installed, which
+    # changes numerics between environments and needs a download at load time.
     model = AutoModelForCausalLM.from_pretrained(
-        hf_id, dtype=resolve_dtype(model_config["dtype"]), device_map=device_map
+        hf_id,
+        dtype=resolve_dtype(model_config["dtype"]),
+        device_map=device_map,
+        use_kernels=False,
     )
     model.eval()
     model.requires_grad_(False)
+
+    # With too little GPU memory, device_map="auto" quietly moves layers to the CPU or
+    # disk. The hooks and forward helpers here assume every weight is on the GPU, so an
+    # offloaded model fails later with an obscure "meta tensor" error. Stop here instead.
+    placements = {str(device) for device in (getattr(model, "hf_device_map", None) or {}).values()}
+    offloaded = sorted(placements & {"cpu", "disk"})
+    if offloaded and torch.cuda.is_available():
+        del model
+        release_memory()
+        raise RuntimeError(
+            f"{hf_id} does not fit in GPU memory: part of it was offloaded to "
+            f"{' and '.join(offloaded)}. Use a GPU with at least 20 GB, such as an L4 or A100."
+        )
 
     expected = {
         "num_hidden_layers": model_config["n_layers"],
