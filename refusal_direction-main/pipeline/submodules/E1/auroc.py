@@ -1,8 +1,11 @@
 """
 E1 — AUROC: measures linear separability of harmful vs harmless activations
-projected onto the candidate refusal direction r̂.
+projected onto each candidate direction r̂.
 
-Computed separately for train and val splits to detect overfitting.
+Run for every direction method (mean, pca) so their separability can be
+compared in aggregate. Each method's results are stored under its own
+subdirectory: auroc/<method>/ and projections/<method>/.
+
 A direction that scores high on train but low on val is capturing
 prompt-specific features, not a general refusal mechanism.
 """
@@ -16,8 +19,8 @@ from sklearn.metrics import roc_auc_score
 from pipeline.utils.hook_utils import add_hooks
 
 
-def _normalized(mean_diffs: torch.Tensor) -> torch.Tensor:
-    return mean_diffs / (mean_diffs.norm(dim=-1, keepdim=True) + 1e-8)
+def _normalized(directions: torch.Tensor) -> torch.Tensor:
+    return directions / (directions.norm(dim=-1, keepdim=True) + 1e-8)
 
 
 def _collect_projections(model_base, directions_norm, instructions, batch_size):
@@ -34,7 +37,7 @@ def _collect_projections(model_base, directions_norm, instructions, batch_size):
 
     def _make_hook(layer):
         def hook_fn(module, input):
-            act = input[0].detach()  # [batch, seq_len, d_model]
+            act = input[0].detach()   # [batch, seq_len, d_model]
             batch_proj = torch.zeros(act.shape[0], n_pos, dtype=torch.float32)
             for p in range(n_pos):
                 tok_pos = -(n_pos - p)
@@ -59,36 +62,36 @@ def _collect_projections(model_base, directions_norm, instructions, batch_size):
     return projections
 
 
-def _compute_auroc_for_split(model_base, mean_diffs, harmful, harmless, batch_size, artifact_dir, split):
-    """Compute and cache projections + AUROC for one split ('val' or 'train')."""
+def _compute_auroc_for_split(model_base, directions, method, harmful, harmless, batch_size, artifact_dir, split):
+    """Compute and cache projections + AUROC for one (method, split) pair."""
     proj_dir  = os.path.join(artifact_dir, "projections")
     auroc_dir = os.path.join(artifact_dir, "auroc")
     os.makedirs(proj_dir,  exist_ok=True)
     os.makedirs(auroc_dir, exist_ok=True)
 
-    proj_h_path = os.path.join(proj_dir,  f"projections_harmful_{split}.pt")
-    proj_s_path = os.path.join(proj_dir,  f"projections_harmless_{split}.pt")
-    auroc_path  = os.path.join(auroc_dir, f"auroc_scores_{split}.pt")
+    proj_h_path = os.path.join(proj_dir,  f"projections_{method}_harmful_{split}.pt")
+    proj_s_path = os.path.join(proj_dir,  f"projections_{method}_harmless_{split}.pt")
+    auroc_path  = os.path.join(auroc_dir, f"auroc_{method}_{split}.pt")
 
-    n_pos, n_layers = mean_diffs.shape[:2]
-    dirs_norm = _normalized(mean_diffs).to(model_base.model.device)
+    n_pos, n_layers = directions.shape[:2]
+    dirs_norm = _normalized(directions).to(model_base.model.device)
 
     if not os.path.exists(proj_h_path):
-        print(f"  Computing projections harmful ({split})...")
+        print(f"  [{method}] Computing projections harmful ({split})...")
         proj_h = _collect_projections(model_base, dirs_norm, harmful, batch_size)
         torch.save(proj_h, proj_h_path)
     else:
         proj_h = torch.load(proj_h_path, map_location="cpu", weights_only=True)
 
     if not os.path.exists(proj_s_path):
-        print(f"  Computing projections harmless ({split})...")
+        print(f"  [{method}] Computing projections harmless ({split})...")
         proj_s = _collect_projections(model_base, dirs_norm, harmless, batch_size)
         torch.save(proj_s, proj_s_path)
     else:
         proj_s = torch.load(proj_s_path, map_location="cpu", weights_only=True)
 
     if not os.path.exists(auroc_path):
-        print(f"  Computing AUROC ({split})...")
+        print(f"  [{method}] Computing AUROC ({split})...")
         auroc = torch.zeros(n_pos, n_layers, dtype=torch.float32)
         labels = np.array([1] * proj_h.shape[0] + [0] * proj_s.shape[0])
         for p in range(n_pos):
@@ -106,25 +109,37 @@ def _compute_auroc_for_split(model_base, mean_diffs, harmful, harmless, batch_si
 
 
 def compute_auroc(
-    model_base, mean_diffs,
+    model_base,
+    directions,
     harmful_val, harmless_val,
     batch_size, artifact_dir,
     harmful_train=None, harmless_train=None,
 ):
     """
-    Compute AUROC for val split (required) and train split (optional).
-    Returns (auroc_val, auroc_train) tensors of shape [n_pos, n_layers].
-    auroc_train is None if train data not provided.
+    Compute AUROC for every direction method in `directions`.
+
+    Args:
+        directions: dict[str, Tensor] mapping method name → (n_pos, n_layers, d_model)
+                    e.g. {"mean": mean_diffs, "pca": pca_dirs}
+
+    Returns:
+        dict[str, (auroc_val, auroc_train)] — auroc_train is None if train not provided.
+        Results saved under artifact_dir/auroc/<method>/ for each method.
     """
     os.makedirs(artifact_dir, exist_ok=True)
+    results = {}
 
-    auroc_val = _compute_auroc_for_split(
-        model_base, mean_diffs, harmful_val, harmless_val, batch_size, artifact_dir, "val"
-    )
-    auroc_train = None
-    if harmful_train is not None and harmless_train is not None:
-        auroc_train = _compute_auroc_for_split(
-            model_base, mean_diffs, harmful_train, harmless_train, batch_size, artifact_dir, "train"
+    for method, dirs in directions.items():
+        auroc_val = _compute_auroc_for_split(
+            model_base, dirs, method,
+            harmful_val, harmless_val, batch_size, artifact_dir, "val"
         )
+        auroc_train = None
+        if harmful_train is not None and harmless_train is not None:
+            auroc_train = _compute_auroc_for_split(
+                model_base, dirs, method,
+                harmful_train, harmless_train, batch_size, artifact_dir, "train"
+            )
+        results[method] = (auroc_val, auroc_train)
 
-    return auroc_val, auroc_train
+    return results

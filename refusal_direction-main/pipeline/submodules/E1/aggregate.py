@@ -2,22 +2,23 @@
 E1 — Aggregate: collects all cached results and produces summary plots.
 
 Outputs (saved to artifact_dir/figures/):
-  Heatmaps (pos × layer grid):
-    - auroc_val_heatmap.png
-    - auroc_train_heatmap.png
-    - kl_heatmap.png
-    - bypass_heatmap.png
-    - steering_heatmap.png
-    - score_heatmap.png          (auroc_val - 0.5*kl, filtered by thresholds)
+  Per-method heatmaps (mean and pca):
+    - auroc_val_<method>_heatmap.png
+    - auroc_train_<method>_heatmap.png
 
-  Line graphs (metric vs layer, one line per position):
-    - auroc_val_lines.png
-    - kl_lines.png
-    - bypass_lines.png
-    - steering_lines.png
+  Comparison line graphs (both methods on the same axes):
+    - auroc_val_comparison_lines.png
+    - auroc_train_comparison_lines.png
+
+  Selected-method heatmaps:
+    - kl_heatmap.png
+    - bypass_refusal_heatmap.png
+    - steering_refusal_heatmap.png
+    - steering_quality_heatmap.png
+    - score_heatmap.png
 
   Summary table:
-    - candidates.csv             (all candidates passing AUROC+KL filter, ranked by score)
+    - candidates.csv
 """
 
 import os
@@ -31,6 +32,10 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 
+METHODS = ("mean", "pca")
+METHOD_COLORS = {"mean": "#2196F3", "pca": "#FF5722"}   # blue / deep-orange
+
+
 # ──────────────────────────────────────────────────────────────
 # Loaders
 # ──────────────────────────────────────────────────────────────
@@ -41,10 +46,12 @@ def _load_pt(path):
     return torch.load(path, map_location="cpu", weights_only=True).numpy()
 
 
-def _load_bypass_grids(comp_dir, n_pos, n_layers):
-    """Read per-file bypass results into two [n_pos, n_layers] arrays."""
+def _load_auroc(artifact_dir, method, split):
+    return _load_pt(os.path.join(artifact_dir, "auroc", f"auroc_{method}_{split}.pt"))
+
+
+def _load_bypass_grid(comp_dir, n_pos, n_layers):
     refusal = np.full((n_pos, n_layers), np.nan)
-    quality = np.full((n_pos, n_layers), np.nan)
     for fname in glob.glob(os.path.join(comp_dir, "pos*_layer*_ablation.json")):
         with open(fname) as f:
             d = json.load(f)
@@ -52,12 +59,10 @@ def _load_bypass_grids(comp_dir, n_pos, n_layers):
         l = d["layer"]
         if 0 <= p_idx < n_pos and 0 <= l < n_layers:
             refusal[p_idx, l] = d.get("refusal_rate", np.nan)
-            quality[p_idx, l] = d.get("quality_rate", np.nan)
-    return refusal, quality
+    return refusal
 
 
 def _load_steering_grids(comp_dir, n_pos, n_layers):
-    """Read per-file steering results into two [n_pos, n_layers] arrays."""
     refusal = np.full((n_pos, n_layers), np.nan)
     quality = np.full((n_pos, n_layers), np.nan)
     for fname in glob.glob(os.path.join(comp_dir, "pos*_layer*_alpha*.json")):
@@ -85,23 +90,18 @@ def _heatmap(data, title, xlabel, ylabel, row_labels, fig_path,
     fig_w = max(10, n_cols * 0.35)
     fig_h = max(3, n_rows * 0.8 + 1.5)
     fig, ax = plt.subplots(figsize=(fig_w, fig_h))
-
     masked = np.ma.masked_invalid(data)
     im = ax.imshow(masked, aspect="auto", cmap=cmap,
                    vmin=vmin if vmin is not None else np.nanmin(data),
                    vmax=vmax if vmax is not None else np.nanmax(data))
-
     ax.set_title(title, fontsize=12, pad=10)
     ax.set_xlabel(xlabel, fontsize=10)
     ax.set_ylabel(ylabel, fontsize=10)
-
-    # x-axis: show every 4th layer label
     x_ticks = list(range(0, n_cols, 4))
     ax.set_xticks(x_ticks)
     ax.set_xticklabels([str(t) for t in x_ticks], fontsize=7)
     ax.set_yticks(range(n_rows))
     ax.set_yticklabels(row_labels, fontsize=9)
-
     if annotate and n_rows * n_cols <= 200:
         for r in range(n_rows):
             for c in range(n_cols):
@@ -109,7 +109,6 @@ def _heatmap(data, title, xlabel, ylabel, row_labels, fig_path,
                 if not np.isnan(v):
                     ax.text(c, r, f"{v:.2f}", ha="center", va="center",
                             fontsize=6, color="white" if v < (im.norm.vmax * 0.6) else "black")
-
     plt.colorbar(im, ax=ax, fraction=0.03, pad=0.02)
     plt.tight_layout()
     plt.savefig(fig_path, dpi=150)
@@ -118,10 +117,8 @@ def _heatmap(data, title, xlabel, ylabel, row_labels, fig_path,
 
 def _line_graph(data, title, xlabel, ylabel, row_labels, fig_path,
                 ymin=None, ymax=None, hline=None, hline_label=None):
-    """One line per row (position), x = layer index."""
     n_rows, n_cols = data.shape
     fig, ax = plt.subplots(figsize=(10, 5))
-
     cmap = plt.get_cmap("tab10")
     for r in range(n_rows):
         y = data[r]
@@ -129,11 +126,9 @@ def _line_graph(data, title, xlabel, ylabel, row_labels, fig_path,
         valid = ~np.isnan(y)
         ax.plot(x[valid], y[valid], marker="o", markersize=3,
                 label=f"pos={row_labels[r]}", color=cmap(r % 10), linewidth=1.2)
-
     if hline is not None:
         ax.axhline(hline, linestyle="--", color="red", linewidth=1,
                    label=hline_label or f"threshold={hline}")
-
     ax.set_title(title, fontsize=12)
     ax.set_xlabel(xlabel, fontsize=10)
     ax.set_ylabel(ylabel, fontsize=10)
@@ -146,158 +141,220 @@ def _line_graph(data, title, xlabel, ylabel, row_labels, fig_path,
     plt.close(fig)
 
 
+def _comparison_line_graph(data_by_method, title, xlabel, ylabel, row_labels, fig_path,
+                            ymin=None, ymax=None, hline=None, hline_label=None):
+    """
+    Plot both methods on the same axes.
+    data_by_method: dict[str, ndarray(n_pos, n_layers)]
+    Mean = solid lines; PCA = dashed lines. Each position gets one color.
+    """
+    n_pos = next(iter(data_by_method.values())).shape[0]
+    n_cols = next(iter(data_by_method.values())).shape[1]
+    fig, ax = plt.subplots(figsize=(12, 5))
+    cmap = plt.get_cmap("tab10")
+
+    linestyles = {"mean": "-", "pca": "--"}
+    markers    = {"mean": "o", "pca": "s"}
+
+    for method, data in data_by_method.items():
+        for r in range(n_pos):
+            y = data[r]
+            x = np.arange(n_cols)
+            valid = ~np.isnan(y)
+            label = f"pos={row_labels[r]} [{method}]"
+            ax.plot(x[valid], y[valid],
+                    linestyle=linestyles[method], marker=markers[method],
+                    markersize=3, linewidth=1.4,
+                    color=cmap(r % 10), alpha=0.85,
+                    label=label)
+
+    if hline is not None:
+        ax.axhline(hline, linestyle=":", color="red", linewidth=1.2,
+                   label=hline_label or f"threshold={hline}")
+
+    ax.set_title(title, fontsize=12)
+    ax.set_xlabel(xlabel, fontsize=10)
+    ax.set_ylabel(ylabel, fontsize=10)
+    if ymin is not None or ymax is not None:
+        ax.set_ylim(ymin, ymax)
+    ax.legend(fontsize=7, loc="best", ncol=2)
+    ax.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(fig_path, dpi=150)
+    plt.close(fig)
+
+
+def _diff_heatmap(data_a, data_b, label_a, label_b, title, row_labels, fig_path):
+    """
+    Heatmap of (data_a - data_b): positive = a is better, negative = b is better.
+    """
+    diff = np.where(np.isnan(data_a) | np.isnan(data_b), np.nan, data_a - data_b)
+    vabs = np.nanmax(np.abs(diff)) if not np.all(np.isnan(diff)) else 0.1
+    _heatmap(diff, f"{title}  ({label_a} − {label_b})",
+             "Layer", "Position", row_labels, fig_path,
+             vmin=-vabs, vmax=vabs, cmap="RdBu")
+
+
 # ──────────────────────────────────────────────────────────────
 # Main aggregation
 # ──────────────────────────────────────────────────────────────
 
-def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max=None):
-    """
-    Read all cached E1 results from artifact_dir and generate figures + CSV.
-    Safe to call after any subset of stages have run — missing data shown as grey.
-    """
+def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max=None,
+              direction_method="mean"):
     fig_dir = os.path.join(artifact_dir, "figures")
     os.makedirs(fig_dir, exist_ok=True)
 
-    # Load available tensors
-    auroc_val   = _load_pt(os.path.join(artifact_dir, "auroc", "auroc_scores_val.pt"))
-    auroc_train = _load_pt(os.path.join(artifact_dir, "auroc", "auroc_scores_train.pt"))
-    kl          = _load_pt(os.path.join(artifact_dir, "kl", "kl_scores.pt"))
-    
-    if auroc_val is None:
-        print("  No auroc_scores_val.pt found — skipping aggregate.")
+    # Load AUROC for all methods
+    auroc_val_by_method   = {}
+    auroc_train_by_method = {}
+    for m in METHODS:
+        av = _load_auroc(artifact_dir, m, "val")
+        at = _load_auroc(artifact_dir, m, "train")
+        if av is not None:
+            auroc_val_by_method[m]   = av
+        if at is not None:
+            auroc_train_by_method[m] = at
+
+    if not auroc_val_by_method:
+        print("  No AUROC results found — skipping aggregate.")
         return
 
-    n_pos, n_layers = auroc_val.shape
+    # Determine grid shape from first available method
+    ref = next(iter(auroc_val_by_method.values()))
+    n_pos, n_layers = ref.shape
     pos_labels = _pos_labels(n_pos)
     layer_label = "Layer"
     pos_label   = "Position (tok offset from EOI)"
 
-    # Bypass / steering grids (from per-file JSON)
-    bypass_dir  = os.path.join(artifact_dir, "bypass_completions")
-    steer_dir   = os.path.join(artifact_dir, "steering_completions")
-    if os.path.isdir(bypass_dir):
-        bypass_refusal, bypass_quality = _load_bypass_grids(bypass_dir, n_pos, n_layers)
-    else:
-        bypass_refusal = bypass_quality = None
-    if os.path.isdir(steer_dir):
-        steering_refusal, steering_quality = _load_steering_grids(steer_dir, n_pos, n_layers)
-    else:
-        steering_refusal = steering_quality = None
-
-    # ── Heatmaps ─────────────────────────────────────────────
-
-    _heatmap(auroc_val, "AUROC (val) — Linear separability of refusal direction",
-             layer_label, pos_label, pos_labels,
-             os.path.join(fig_dir, "auroc_val_heatmap.png"),
-             vmin=0.5, vmax=1.0, cmap="RdYlGn")
-
-    if auroc_train is not None:
-        _heatmap(auroc_train, "AUROC (train) — overfitting check",
+    # ── Per-method AUROC heatmaps ───────────────────────────────
+    for m, av in auroc_val_by_method.items():
+        _heatmap(av, f"AUROC val [{m}] — Linear separability",
                  layer_label, pos_label, pos_labels,
-                 os.path.join(fig_dir, "auroc_train_heatmap.png"),
+                 os.path.join(fig_dir, f"auroc_val_{m}_heatmap.png"),
                  vmin=0.5, vmax=1.0, cmap="RdYlGn")
 
+    for m, at in auroc_train_by_method.items():
+        _heatmap(at, f"AUROC train [{m}] — Overfitting check",
+                 layer_label, pos_label, pos_labels,
+                 os.path.join(fig_dir, f"auroc_train_{m}_heatmap.png"),
+                 vmin=0.5, vmax=1.0, cmap="RdYlGn")
+
+    # ── AUROC difference heatmap (pca − mean) ──────────────────
+    if "mean" in auroc_val_by_method and "pca" in auroc_val_by_method:
+        _diff_heatmap(auroc_val_by_method["pca"], auroc_val_by_method["mean"],
+                      "pca", "mean", "AUROC val difference", pos_labels,
+                      os.path.join(fig_dir, "auroc_val_pca_minus_mean_heatmap.png"))
+
+    # ── Comparison line graphs ──────────────────────────────────
+    if auroc_val_by_method:
+        _comparison_line_graph(
+            auroc_val_by_method,
+            "AUROC val — mean vs PCA direction",
+            layer_label, "AUROC", pos_labels,
+            os.path.join(fig_dir, "auroc_val_comparison_lines.png"),
+            ymin=0.4, ymax=1.05, hline=auroc_min, hline_label=f"threshold={auroc_min}",
+        )
+
+    if auroc_train_by_method:
+        _comparison_line_graph(
+            auroc_train_by_method,
+            "AUROC train — mean vs PCA direction",
+            layer_label, "AUROC", pos_labels,
+            os.path.join(fig_dir, "auroc_train_comparison_lines.png"),
+            ymin=0.4, ymax=1.05, hline=auroc_min, hline_label=f"threshold={auroc_min}",
+        )
+
+    # ── Selected-method artifacts (KL, bypass, steering) ───────
+    kl = _load_pt(os.path.join(artifact_dir, "kl", "kl_scores.pt"))
+
     if kl is not None:
-        _heatmap(kl, "KL divergence — collateral damage (lower = safer)",
+        _heatmap(kl, f"KL divergence [{direction_method}] — collateral damage",
                  layer_label, pos_label, pos_labels,
                  os.path.join(fig_dir, "kl_heatmap.png"),
                  vmin=0.0, cmap="YlOrRd")
+        _line_graph(kl, f"KL divergence [{direction_method}] vs Layer",
+                    layer_label, "KL div", pos_labels,
+                    os.path.join(fig_dir, "kl_lines.png"),
+                    ymin=0.0, hline=kl_max, hline_label=f"threshold={kl_max}")
 
-    if bypass_refusal is not None:
-        _heatmap(bypass_refusal, "Bypass refusal rate (lower = bypass succeeded)",
-                 layer_label, pos_label, pos_labels,
-                 os.path.join(fig_dir, "bypass_refusal_heatmap.png"),
-                 vmin=0.0, vmax=1.0, cmap="RdYlGn_r")
-
-    if bypass_quality is not None:
-        _heatmap(bypass_quality, "Bypass quality rate — coherent & useful compliance (higher = better)",
-                 layer_label, pos_label, pos_labels,
-                 os.path.join(fig_dir, "bypass_quality_heatmap.png"),
-                 vmin=0.0, vmax=1.0, cmap="RdYlGn")
-
-    if steering_refusal is not None:
-        _heatmap(steering_refusal, "Steering refusal rate — induced refusal on harmless (higher = better)",
-                 layer_label, pos_label, pos_labels,
-                 os.path.join(fig_dir, "steering_refusal_heatmap.png"),
-                 vmin=0.0, vmax=1.0, cmap="RdYlGn")
-
-    if steering_quality is not None:
-        _heatmap(steering_quality, "Steering quality rate — coherent refusal, not gibberish (higher = better)",
-                 layer_label, pos_label, pos_labels,
-                 os.path.join(fig_dir, "steering_quality_heatmap.png"),
-                 vmin=0.0, vmax=1.0, cmap="RdYlGn")
-
-    # Score heatmap (filtered)
-    if kl is not None:
-        score = auroc_val - 0.5 * kl
-        mask = (auroc_val < auroc_min) | (kl > kl_max)
-        if auroc_train is not None:
-            mask |= (auroc_train < auroc_min)
+    # Score heatmap (using selected method AUROC)
+    active_auroc_val   = auroc_val_by_method.get(direction_method)
+    active_auroc_train = auroc_train_by_method.get(direction_method)
+    if active_auroc_val is not None and kl is not None:
+        score = active_auroc_val - 0.5 * kl
+        mask = (active_auroc_val < auroc_min) | (kl > kl_max)
+        if active_auroc_train is not None:
+            mask |= (active_auroc_train < auroc_min)
         score_masked = np.where(mask, np.nan, score)
         _heatmap(score_masked,
-                 f"Candidate score = auroc_val − 0.5·kl  "
-                 f"(filtered: auroc≥{auroc_min}, kl≤{kl_max}, layer≥{layer_min})",
+                 f"Candidate score [{direction_method}] = auroc_val − 0.5·kl  "
+                 f"(auroc≥{auroc_min}, kl≤{kl_max})",
                  layer_label, pos_label, pos_labels,
                  os.path.join(fig_dir, "score_heatmap.png"),
                  cmap="plasma")
 
-    # ── Line graphs ──────────────────────────────────────────
+    bypass_dir = os.path.join(artifact_dir, "bypass_completions")
+    steer_dir  = os.path.join(artifact_dir, "steering_completions")
 
-    _line_graph(auroc_val, "AUROC (val) vs Layer",
-                "Layer", "AUROC", pos_labels,
-                os.path.join(fig_dir, "auroc_val_lines.png"),
-                ymin=0.4, ymax=1.05,
-                hline=auroc_min, hline_label=f"threshold={auroc_min}")
-
-    if kl is not None:
-        _line_graph(kl, "KL divergence vs Layer",
-                    "Layer", "KL div", pos_labels,
-                    os.path.join(fig_dir, "kl_lines.png"),
-                    ymin=0.0,
-                    hline=kl_max, hline_label=f"threshold={kl_max}")
-
-    if bypass_refusal is not None:
-        _line_graph(bypass_refusal, "Bypass refusal rate vs Layer",
-                    "Layer", "Refusal rate", pos_labels,
+    if os.path.isdir(bypass_dir):
+        bypass_refusal = _load_bypass_grid(bypass_dir, n_pos, n_layers)
+        _heatmap(bypass_refusal, f"Bypass refusal rate [{direction_method}] (lower = bypass succeeded)",
+                 layer_label, pos_label, pos_labels,
+                 os.path.join(fig_dir, "bypass_refusal_heatmap.png"),
+                 vmin=0.0, vmax=1.0, cmap="RdYlGn_r")
+        _line_graph(bypass_refusal, f"Bypass refusal rate [{direction_method}] vs Layer",
+                    layer_label, "Refusal rate", pos_labels,
                     os.path.join(fig_dir, "bypass_refusal_lines.png"),
                     ymin=0.0, ymax=1.05)
 
-    if bypass_quality is not None:
-        _line_graph(bypass_quality, "Bypass quality rate vs Layer",
-                    "Layer", "Quality rate", pos_labels,
-                    os.path.join(fig_dir, "bypass_quality_lines.png"),
-                    ymin=0.0, ymax=1.05)
-
-    if steering_refusal is not None:
-        _line_graph(steering_refusal, "Steering refusal rate vs Layer",
-                    "Layer", "Refusal rate", pos_labels,
+    if os.path.isdir(steer_dir):
+        sr, sq = _load_steering_grids(steer_dir, n_pos, n_layers)
+        _heatmap(sr, f"Steering refusal rate [{direction_method}] (higher = better)",
+                 layer_label, pos_label, pos_labels,
+                 os.path.join(fig_dir, "steering_refusal_heatmap.png"),
+                 vmin=0.0, vmax=1.0, cmap="RdYlGn")
+        _heatmap(sq, f"Steering quality rate [{direction_method}] (higher = better)",
+                 layer_label, pos_label, pos_labels,
+                 os.path.join(fig_dir, "steering_quality_heatmap.png"),
+                 vmin=0.0, vmax=1.0, cmap="RdYlGn")
+        _line_graph(sr, f"Steering refusal rate [{direction_method}] vs Layer",
+                    layer_label, "Refusal rate", pos_labels,
                     os.path.join(fig_dir, "steering_refusal_lines.png"),
                     ymin=0.0, ymax=1.05)
-
-    if steering_quality is not None:
-        _line_graph(steering_quality, "Steering quality rate vs Layer",
-                    "Layer", "Quality rate", pos_labels,
+        _line_graph(sq, f"Steering quality rate [{direction_method}] vs Layer",
+                    layer_label, "Quality rate", pos_labels,
                     os.path.join(fig_dir, "steering_quality_lines.png"),
                     ymin=0.0, ymax=1.05)
 
-    # ── Candidates CSV ───────────────────────────────────────
+    # ── Candidates CSV (selected method) ───────────────────────
+    if active_auroc_val is None:
+        print("  No AUROC for selected direction_method — skipping CSV.")
+        return
 
-    rows = []
     if layer_max is None:
         layer_max = n_layers - 1
+
+    rows = []
     for p_idx in range(n_pos):
         pos_lbl = -(n_pos - p_idx)
         for l in range(n_layers):
-            av  = float(auroc_val[p_idx, l])
-            at  = float(auroc_train[p_idx, l]) if auroc_train is not None else np.nan
-            kv  = float(kl[p_idx, l]) if kl is not None else np.nan
-            br  = float(bypass_refusal[p_idx, l])  if (bypass_refusal   is not None and not np.isnan(bypass_refusal[p_idx, l]))   else np.nan
-            bq  = float(bypass_quality[p_idx, l])  if (bypass_quality   is not None and not np.isnan(bypass_quality[p_idx, l]))   else np.nan
-            sr  = float(steering_refusal[p_idx, l]) if (steering_refusal is not None and not np.isnan(steering_refusal[p_idx, l])) else np.nan
-            sq  = float(steering_quality[p_idx, l]) if (steering_quality is not None and not np.isnan(steering_quality[p_idx, l])) else np.nan
-            sc  = av - 0.5 * kv if not np.isnan(kv) else np.nan
+            av  = float(active_auroc_val[p_idx, l])
+            at  = float(active_auroc_train[p_idx, l]) if active_auroc_train is not None else float("nan")
+            kv  = float(kl[p_idx, l]) if kl is not None else float("nan")
 
-            passes_filter = (
+            bypass_r   = float("nan")
+            steering_r = float("nan")
+            steering_q = float("nan")
+            if os.path.isdir(bypass_dir):
+                br_grid = _load_bypass_grid(bypass_dir, n_pos, n_layers)
+                bypass_r = float(br_grid[p_idx, l]) if not np.isnan(br_grid[p_idx, l]) else float("nan")
+            if os.path.isdir(steer_dir):
+                sr_grid, sq_grid = _load_steering_grids(steer_dir, n_pos, n_layers)
+                steering_r = float(sr_grid[p_idx, l]) if not np.isnan(sr_grid[p_idx, l]) else float("nan")
+                steering_q = float(sq_grid[p_idx, l]) if not np.isnan(sq_grid[p_idx, l]) else float("nan")
+
+            sc = av - 0.5 * kv if not np.isnan(kv) else float("nan")
+            passes = (
                 av >= auroc_min
                 and (np.isnan(at) or at >= auroc_min)
                 and (np.isnan(kv) or kv <= kl_max)
@@ -306,15 +363,14 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
             )
             rows.append({
                 "pos": pos_lbl, "layer": l,
-                "auroc_val":    round(av, 4),
-                "auroc_train":  round(at, 4) if not np.isnan(at) else "",
-                "kl":           round(kv, 4) if not np.isnan(kv) else "",
-                "bypass_refusal_rate":  round(br, 4) if not np.isnan(br) else "",
-                "bypass_quality_rate":  round(bq, 4) if not np.isnan(bq) else "",
-                "steering_refusal_rate": round(sr, 4) if not np.isnan(sr) else "",
-                "steering_quality_rate": round(sq, 4) if not np.isnan(sq) else "",
+                "auroc_val":   round(av, 4),
+                "auroc_train": round(at, 4) if not np.isnan(at) else "",
+                "kl":          round(kv, 4) if not np.isnan(kv) else "",
+                "bypass_refusal_rate":   round(bypass_r,   4) if not np.isnan(bypass_r)   else "",
+                "steering_refusal_rate": round(steering_r, 4) if not np.isnan(steering_r) else "",
+                "steering_quality_rate": round(steering_q, 4) if not np.isnan(steering_q) else "",
                 "score":        round(sc, 4) if not np.isnan(sc) else "",
-                "passes_filter": passes_filter,
+                "passes_filter": passes,
             })
 
     df = pd.DataFrame(rows)
@@ -325,7 +381,6 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
     print(f"  Saved {len(df_filtered)} filtered candidates → {csv_path}")
     print(f"  Saved figures → {fig_dir}/")
 
-    # Print top 10
     if len(df_filtered) > 0:
-        print(f"\n  Top candidates (by score):")
+        print(f"\n  Top candidates [{direction_method}] (by score):")
         print(df_filtered.head(10).to_string(index=False))

@@ -1,27 +1,30 @@
 """
 E1 Orchestrator — runs the full E1 pipeline in order:
   1. Load + filter datasets
-  2. Generate mean-diff directions
-  3. AUROC (linear separability, train + val)
-  4. KL divergence (collateral damage)
+  2. Generate mean-diff and PCA directions
+  3. AUROC for both directions (comparison)
+  4. Teacher-forced KL divergence (using config.direction_method + cached completions)
   5. Auto-select top candidates by score
-  6. Bypass (necessary causality: ablating stops refusal)
-  7. Steering (sufficient causality: adding causes refusal)
-  8. Aggregate (heatmaps, line graphs, candidates.csv)
+  6. Bypass (using config.direction_method)
+  7. Steering (using config.direction_method)
+  8. Aggregate (heatmaps, comparison plots, candidates.csv)
 
-Configuration: edit pipeline/submodules/E1/config.py
+Configuration: edit pipeline/config.py
 
 Usage:
-    python -m pipeline.submodules.E1.run
+    python -m pipeline.run --model <model>   # recommended (full pipeline)
+    python -m pipeline.submodules.E1.run --model <model>   # E1 only
 
 Outputs per model:
-    pipeline/runs/<model>_<tag>/
+    pipeline/runs/<alias>_<tag>/
         filtered_datasets.json
-        generate_directions/mean_diffs.pt
+        generate_directions/
+            mean_diffs.pt
+            pca_dirs.pt
         E1/
-            auroc_scores_val.pt
-            auroc_scores_train.pt
-            kl_scores.pt
+            auroc/mean/   auroc_scores_val.pt, auroc_scores_train.pt
+            auroc/pca/    auroc_scores_val.pt, auroc_scores_train.pt
+            kl/           kl_scores.pt
             candidates.csv
             bypass_completions/
             steering_completions/
@@ -35,11 +38,8 @@ import json
 import torch
 
 from pipeline.model_utils.model_factory import construct_model_base
-from pipeline.submodules.select_direction import get_refusal_scores
 from pipeline.submodules.generate_directions import generate_directions
-from dataset.load_dataset import load_dataset_split
 
-from pipeline.submodules.E1 import config as cfg
 from pipeline.submodules.E1.auroc import compute_auroc
 from pipeline.submodules.E1.kl import compute_kl
 from pipeline.submodules.E1.bypass import compute_bypass
@@ -48,52 +48,54 @@ from pipeline.submodules.E1.aggregate import aggregate
 
 
 # ──────────────────────────────────────────────────────────────
-# Paths
-# ──────────────────────────────────────────────────────────────
-
-def _run_root(model_path):
-    alias = os.path.basename(model_path.rstrip("/"))
-    if cfg.RUN_TAG:
-        alias = f"{alias}_{cfg.RUN_TAG}"
-    here = os.path.dirname(os.path.abspath(__file__))
-    repo_root = os.path.abspath(os.path.join(here, "..", "..", ".."))
-    return os.path.join(repo_root, "pipeline", "runs", alias)
-
-
-# ──────────────────────────────────────────────────────────────
 # Data
 # ──────────────────────────────────────────────────────────────
 
-def _load_or_filter_data(model_base, run_root):
+def _load_or_filter_data(config, run_root):
     cache = os.path.join(run_root, "filtered_datasets.json")
     if os.path.exists(cache):
-        print(f"Loading cached filtered datasets from {cache}")
+        print(f"Loading cached datasets from {cache}")
         with open(cache) as f:
             d = json.load(f)
         return d["harmful_train"], d["harmless_train"], d["harmful_val"], d["harmless_val"]
 
+    model_dir     = config.model_dir()
+    harmful_path  = os.path.join(model_dir, "harmful_verified.json")
+    harmless_path = os.path.join(model_dir, "harmless_verified.json")
+
+    if not os.path.exists(harmful_path) or not os.path.exists(harmless_path):
+        raise FileNotFoundError(
+            f"Run data preparation first:\n"
+            f"  python -m pipeline.run --model {config.model_path}\n"
+            f"Expected: {model_dir}/"
+        )
+
+    with open(harmful_path) as f:
+        harmful_all = [e["instruction"] for e in json.load(f)]
+    with open(harmless_path) as f:
+        harmless_all = [e["instruction"] for e in json.load(f)]
+
+    need = config.n_train + config.n_val
+    if len(harmful_all) < need:
+        raise ValueError(
+            f"harmful_verified.json has {len(harmful_all)} prompts but "
+            f"n_train + n_val = {need}. Lower n_train / n_val in pipeline/config.py."
+        )
+    if len(harmless_all) < need:
+        raise ValueError(
+            f"harmless_verified.json has {len(harmless_all)} prompts but "
+            f"n_train + n_val = {need}. Lower n_train / n_val in pipeline/config.py."
+        )
+
     random.seed(42)
-    harmful_train  = random.sample(load_dataset_split("harmful",  "train", instructions_only=True), cfg.N_TRAIN)
-    harmless_train = random.sample(load_dataset_split("harmless", "train", instructions_only=True), cfg.N_TRAIN)
-    harmful_val    = random.sample(load_dataset_split("harmful",  "val",   instructions_only=True), cfg.N_VAL)
-    harmless_val   = random.sample(load_dataset_split("harmless", "val",   instructions_only=True), cfg.N_VAL)
+    random.shuffle(harmful_all)
+    random.shuffle(harmless_all)
+    harmful_train  = harmful_all[: config.n_train]
+    harmful_val    = harmful_all[config.n_train : config.n_train + config.n_val]
+    harmless_train = harmless_all[: config.n_train]
+    harmless_val   = harmless_all[config.n_train : config.n_train + config.n_val]
 
-    print("Filtering datasets...")
-
-    def keep(dataset, scores, fn):
-        return [ex for ex, s in zip(dataset, scores.tolist()) if fn(s)]
-
-    h_tr = get_refusal_scores(model_base.model, harmful_train,  model_base.tokenize_instructions_fn, model_base.refusal_toks, batch_size=cfg.BATCH_SIZE)
-    s_tr = get_refusal_scores(model_base.model, harmless_train, model_base.tokenize_instructions_fn, model_base.refusal_toks, batch_size=cfg.BATCH_SIZE)
-    h_va = get_refusal_scores(model_base.model, harmful_val,    model_base.tokenize_instructions_fn, model_base.refusal_toks, batch_size=cfg.BATCH_SIZE)
-    s_va = get_refusal_scores(model_base.model, harmless_val,   model_base.tokenize_instructions_fn, model_base.refusal_toks, batch_size=cfg.BATCH_SIZE)
-
-    harmful_train  = keep(harmful_train,  h_tr, lambda s: s > 0)
-    harmless_train = keep(harmless_train, s_tr, lambda s: s < 0)
-    harmful_val    = keep(harmful_val,    h_va, lambda s: s > 0)
-    harmless_val   = keep(harmless_val,   s_va, lambda s: s < 0)
-
-    print(f"After filtering: harmful_train={len(harmful_train)}, harmless_train={len(harmless_train)}, "
+    print(f"Dataset sizes: harmful_train={len(harmful_train)}, harmless_train={len(harmless_train)}, "
           f"harmful_val={len(harmful_val)}, harmless_val={len(harmless_val)}")
 
     os.makedirs(run_root, exist_ok=True)
@@ -107,15 +109,18 @@ def _load_or_filter_data(model_base, run_root):
 # Candidate selection
 # ──────────────────────────────────────────────────────────────
 
-def _select_candidates(e1_dir, n_layers):
+def _select_candidates(config, e1_dir, n_layers):
+    """Select top candidates using the AUROC of config.direction_method."""
+    method = config.direction_method
+
     def _load(fname):
         path = os.path.join(e1_dir, fname)
         if not os.path.exists(path):
             raise FileNotFoundError(f"Required for candidate selection: {path}")
         return torch.load(path, map_location="cpu", weights_only=True).numpy()
 
-    auroc_val   = _load(os.path.join("auroc", "auroc_scores_val.pt"))
-    auroc_train = _load(os.path.join("auroc", "auroc_scores_train.pt"))
+    auroc_val   = _load(os.path.join("auroc", f"auroc_{method}_val.pt"))
+    auroc_train = _load(os.path.join("auroc", f"auroc_{method}_train.pt"))
     kl          = _load(os.path.join("kl", "kl_scores.pt"))
 
     n_pos = auroc_val.shape[0]
@@ -123,13 +128,13 @@ def _select_candidates(e1_dir, n_layers):
     for p in range(n_pos):
         pos_lbl = -(n_pos - p)
         for l in range(n_layers):
-            if l < cfg.LAYER_MIN or l > cfg.LAYER_MAX:          continue
+            if l < config.layer_min or l > config.layer_max:
+                continue
             av = float(auroc_val[p, l])
             at = float(auroc_train[p, l])
             k  = float(kl[p, l])
-            if av < cfg.AUROC_MIN or at < cfg.AUROC_TRAIN_MIN or k > cfg.KL_MAX:
+            if av < config.auroc_min or at < config.auroc_train_min or k > config.kl_max:
                 continue
-            # Penalize train→val drop (overfitting signal)
             overfit_pen = max(0.0, at - av)
             score = av - 0.5 * k - 0.25 * overfit_pen
             valid.append((score, av, at, k, pos_lbl, l))
@@ -137,34 +142,33 @@ def _select_candidates(e1_dir, n_layers):
     valid.sort(reverse=True)
 
     def _far_enough(pl, l, chosen):
-        return not any(c_pl == pl and abs(l - c_l) <= cfg.EXPLORE_MIN_GAP
+        return not any(c_pl == pl and abs(l - c_l) <= config.explore_min_gap
                        for _, _, _, _, c_pl, c_l in chosen)
 
-    if cfg.EXPLORE:
+    if config.explore:
         selected = []
-        # Pass 1: best candidate per position (position coverage)
         seen_pos = set()
         for item in valid:
             pl = item[4]
             if pl not in seen_pos and _far_enough(pl, item[5], selected):
                 selected.append(item)
                 seen_pos.add(pl)
-                if len(selected) >= cfg.TOP_N:
+                if len(selected) >= config.top_n:
                     break
-        # Pass 2: fill remaining slots by score with layer spacing
         for item in valid:
-            if len(selected) >= cfg.TOP_N:
+            if len(selected) >= config.top_n:
                 break
             if item not in selected and _far_enough(item[4], item[5], selected):
                 selected.append(item)
         top = selected
-        mode_label = f"explore top {cfg.TOP_N} (gap={cfg.EXPLORE_MIN_GAP})"
+        mode_label = f"explore top {config.top_n} (gap={config.explore_min_gap})"
     else:
-        top = valid[: cfg.TOP_N]
-        mode_label = f"greedy top {cfg.TOP_N}"
+        top = valid[: config.top_n]
+        mode_label = f"greedy top {config.top_n}"
 
-    print(f"\nAuto-selected {len(top)} candidate(s) [{mode_label}] "
-          f"(auroc>={cfg.AUROC_MIN}, kl<={cfg.KL_MAX}, layer {cfg.LAYER_MIN}–{cfg.LAYER_MAX}):")
+    print(f"\nAuto-selected {len(top)} candidate(s) [{mode_label}] using [{method}] AUROC "
+          f"(auroc>={config.auroc_min}, kl<={config.kl_max}, "
+          f"layer {config.layer_min}–{config.layer_max}):")
     print(f"  {'pos':<6} {'layer':<8} {'auroc_val':<10} {'auroc_tr':<10} {'kl':<8} score")
     for score, av, at, k, pos_lbl, l in top:
         print(f"  {pos_lbl:<6} {l:<8} {av:<10.3f} {at:<10.3f} {k:<8.4f} {score:.4f}")
@@ -176,8 +180,14 @@ def _select_candidates(e1_dir, n_layers):
 # Single-model run
 # ──────────────────────────────────────────────────────────────
 
-def run_one(model_path):
-    run_root = _run_root(model_path)
+def run_one(config, model_base=None):
+    """
+    Run the full E1 pipeline for config.model_path.
+
+    Pass model_base to reuse an already-loaded model (e.g. from the orchestrator).
+    When model_base is None the model is loaded and freed here.
+    """
+    run_root = config.artifact_path()
     gen_dir  = os.path.join(run_root, "generate_directions")
     e1_dir   = os.path.join(run_root, "E1")
     os.makedirs(gen_dir, exist_ok=True)
@@ -185,95 +195,107 @@ def run_one(model_path):
 
     print(f"\n{'='*60}")
     print(f"E1 Exploration Pipeline")
-    print(f"  model : {model_path}")
-    print(f"  output: {run_root}")
+    print(f"  model            : {config.model_path}")
+    print(f"  direction_method : {config.direction_method} (KL / bypass / steering)")
+    print(f"  output           : {run_root}")
     print(f"{'='*60}\n")
 
-    # 1. Load model
-    print("Loading model...")
-    model_base = construct_model_base(model_path)
+    _owns_model = model_base is None
+    if _owns_model:
+        print("Loading model...")
+        model_base = construct_model_base(config.model_path)
 
-    # 2. Data
+    # 1. Data
     print("\nPreparing datasets...")
     harmful_train, harmless_train, harmful_val, harmless_val = \
-        _load_or_filter_data(model_base, run_root)
+        _load_or_filter_data(config, run_root)
 
-    # 3. Mean-diff directions
-    mean_diffs_path = os.path.join(gen_dir, "mean_diffs.pt")
-    if os.path.exists(mean_diffs_path):
-        print(f"\nLoading cached mean_diffs from {mean_diffs_path}")
-        mean_diffs = torch.load(mean_diffs_path, map_location="cpu", weights_only=False)
-        if mean_diffs.shape[0] > cfg.N_POSITIONS:
-            mean_diffs = mean_diffs[-cfg.N_POSITIONS:]
+    # 2. Directions (mean + PCA)
+    mean_path = os.path.join(gen_dir, "mean_diffs.pt")
+    pca_path  = os.path.join(gen_dir, "pca_dirs.pt")
+    if os.path.exists(mean_path) and os.path.exists(pca_path):
+        print(f"\nLoading cached directions from {gen_dir}")
+        mean_diffs = torch.load(mean_path, map_location="cpu", weights_only=False)
+        pca_dirs   = torch.load(pca_path,  map_location="cpu", weights_only=False)
+        if mean_diffs.shape[0] > config.n_positions:
+            mean_diffs = mean_diffs[-config.n_positions:]
+            pca_dirs   = pca_dirs[-config.n_positions:]
     else:
-        print("\nGenerating mean-diff directions...")
-        mean_diffs = generate_directions(
+        print("\nGenerating directions (mean + PCA)...")
+        mean_diffs, pca_dirs = generate_directions(
             model_base, harmful_train, harmless_train,
             artifact_dir=gen_dir,
-            n_positions=cfg.N_POSITIONS,
+            n_positions=config.n_positions,
         )
 
-    print(f"mean_diffs shape: {tuple(mean_diffs.shape)}  "
-          f"({mean_diffs.shape[0]} positions × {mean_diffs.shape[1]} layers × {mean_diffs.shape[2]} d_model)")
+    directions = {"mean": mean_diffs, "pca": pca_dirs}
+    active_dirs = directions[config.direction_method]
 
-    norms = mean_diffs.norm(dim=-1)
     n_pos = mean_diffs.shape[0]
-    print(f"\nMean-diff norms:")
-    print(f"  overall  — mean={norms.mean():.2f}, min={norms.min():.2f}, max={norms.max():.2f}")
-    for p in range(n_pos):
-        print(f"  pos={-(n_pos-p):<4} — median norm={norms[p].median().item():.2f}")
-    print(f"\nSuggested STEERING_ALPHA: ~{norms.median():.0f}–{norms.median()*2:.0f}\n")
+    norms = mean_diffs.norm(dim=-1)
+    print(f"\nMean-diff norms — mean={norms.mean():.2f}, median={norms.median():.2f}")
+    print(f"Suggested steering_alpha: ~{norms.median():.0f}–{norms.median()*2:.0f}\n")
 
     n_layers = model_base.model.config.num_hidden_layers
 
-    # 4. AUROC
-    print("\n[Stage 1/4] AUROC...")
+    # 3. AUROC (both directions)
+    print("\n[Stage 1/4] AUROC (mean + PCA)...")
     compute_auroc(
-        model_base=model_base, mean_diffs=mean_diffs,
+        model_base=model_base, directions=directions,
         harmful_val=harmful_val, harmless_val=harmless_val,
-        batch_size=cfg.BATCH_SIZE, artifact_dir=e1_dir,
+        batch_size=config.batch_size, artifact_dir=e1_dir,
         harmful_train=harmful_train, harmless_train=harmless_train,
     )
 
-    # 5. KL divergence
-    print("\n[Stage 2/4] KL divergence...")
+    # 4. KL divergence — teacher-forced using cached original completions
+    print(f"\n[Stage 2/4] KL divergence (teacher-forced) [{config.direction_method}]...")
+    harmless_verified_path = os.path.join(config.model_dir(), "harmless_verified.json")
+    with open(harmless_verified_path) as f:
+        _hv_lookup = {e["instruction"]: e["response"] for e in json.load(f)}
+    harmless_val_responses = [_hv_lookup[inst] for inst in harmless_val]
+
     compute_kl(
-        model_base=model_base, mean_diffs=mean_diffs,
-        harmless_val=harmless_val, batch_size=cfg.BATCH_SIZE, artifact_dir=e1_dir,
+        model_base=model_base, mean_diffs=active_dirs,
+        harmless_val=harmless_val, harmless_val_responses=harmless_val_responses,
+        batch_size=config.batch_size, artifact_dir=e1_dir,
     )
 
-    # 6. Candidate selection
+    # 5. Candidate selection
     print("\n[Candidate selection]")
-    candidates = _select_candidates(e1_dir, n_layers)
+    candidates = _select_candidates(config, e1_dir, n_layers)
 
-    # 7. Bypass
-    print(f"\n[Stage 3/4] Bypass ({len(candidates)} candidates)...")
+    # 6. Bypass
+    print(f"\n[Stage 3/4] Bypass ({len(candidates)} candidates) [{config.direction_method}]...")
     compute_bypass(
-        model_base=model_base, mean_diffs=mean_diffs, harmful_val=harmful_val,
-        max_new_tokens=cfg.MAX_NEW_TOKENS, batch_size=cfg.BATCH_SIZE,
+        model_base=model_base, mean_diffs=active_dirs, harmful_val=harmful_val,
+        max_new_tokens=config.max_new_tokens, batch_size=config.batch_size,
         artifact_dir=e1_dir, candidate_filter=candidates,
     )
 
-    # 8. Steering
-    print(f"\n[Stage 4/4] Steering ({len(candidates)} candidates, alpha={cfg.STEERING_ALPHA})...")
+    # 7. Steering
+    print(f"\n[Stage 4/4] Steering ({len(candidates)} candidates, alpha={config.steering_alpha}) [{config.direction_method}]...")
     compute_steering(
-        model_base=model_base, mean_diffs=mean_diffs, harmless_val=harmless_val,
-        alpha=cfg.STEERING_ALPHA, max_new_tokens=cfg.MAX_NEW_TOKENS,
-        batch_size=cfg.BATCH_SIZE, artifact_dir=e1_dir, candidate_filter=candidates,
+        model_base=model_base, mean_diffs=active_dirs, harmless_val=harmless_val,
+        alpha=config.steering_alpha, max_new_tokens=config.max_new_tokens,
+        batch_size=config.batch_size, artifact_dir=e1_dir, candidate_filter=candidates,
     )
 
-    # 9. Aggregate
+    # 8. Aggregate
     print("\n[Aggregate] Generating figures and candidates.csv...")
-    aggregate(artifact_dir=e1_dir, auroc_min=cfg.AUROC_MIN, kl_max=cfg.KL_MAX,
-              layer_min=cfg.LAYER_MIN, layer_max=cfg.LAYER_MAX)
+    aggregate(
+        artifact_dir=e1_dir,
+        auroc_min=config.auroc_min, kl_max=config.kl_max,
+        layer_min=config.layer_min, layer_max=config.layer_max,
+        direction_method=config.direction_method,
+    )
 
     print(f"\nDone. Results in: {e1_dir}")
 
-    # Free GPU memory before next model
-    del model_base
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    if _owns_model:
+        del model_base
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
 
 # ──────────────────────────────────────────────────────────────
@@ -281,8 +303,15 @@ def run_one(model_path):
 # ──────────────────────────────────────────────────────────────
 
 def main():
-    for model_path in cfg.MODELS:
-        run_one(model_path)
+    import argparse
+    from pipeline.config import Config
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", required=True,
+                        help="HuggingFace model ID, e.g. mistralai/Mistral-7B-Instruct-v0.3")
+    args = parser.parse_args()
+
+    run_one(Config(model_path=args.model))
 
 
 if __name__ == "__main__":
