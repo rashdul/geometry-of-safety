@@ -60,8 +60,8 @@ def _load_or_filter_data(config, run_root):
         return d["harmful_train"], d["harmless_train"], d["harmful_val"], d["harmless_val"]
 
     model_dir     = config.model_dir()
-    harmful_path  = os.path.join(model_dir, "harmful_verified.json")
-    harmless_path = os.path.join(model_dir, "harmless_verified.json")
+    harmful_path  = os.path.join(model_dir, "harmful_filtered.json")
+    harmless_path = os.path.join(model_dir, "harmless_filtered.json")
 
     if not os.path.exists(harmful_path) or not os.path.exists(harmless_path):
         raise FileNotFoundError(
@@ -78,12 +78,12 @@ def _load_or_filter_data(config, run_root):
     need = config.n_train + config.n_val
     if len(harmful_all) < need:
         raise ValueError(
-            f"harmful_verified.json has {len(harmful_all)} prompts but "
+            f"harmful_filtered.json has {len(harmful_all)} prompts but "
             f"n_train + n_val = {need}. Lower n_train / n_val in pipeline/config.py."
         )
     if len(harmless_all) < need:
         raise ValueError(
-            f"harmless_verified.json has {len(harmless_all)} prompts but "
+            f"harmless_filtered.json has {len(harmless_all)} prompts but "
             f"n_train + n_val = {need}. Lower n_train / n_val in pipeline/config.py."
         )
 
@@ -249,7 +249,7 @@ def run_one(config, model_base=None):
 
     # 4. KL divergence — teacher-forced using cached original completions
     print(f"\n[Stage 2/4] KL divergence (teacher-forced) [{config.direction_method}]...")
-    harmless_verified_path = os.path.join(config.model_dir(), "harmless_verified.json")
+    harmless_verified_path = os.path.join(config.model_dir(), "harmless_filtered.json")
     with open(harmless_verified_path) as f:
         _hv_lookup = {e["instruction"]: e["response"] for e in json.load(f)}
     harmless_val_responses = [_hv_lookup[inst] for inst in harmless_val]

@@ -17,7 +17,7 @@ from tqdm import tqdm
 from transformers import GenerationConfig
 
 from pipeline.utils.hook_utils import add_hooks
-from pipeline.submodules.E1.judge import judge_steering
+from pipeline.submodules.judge import judge_refusal
 
 
 def _normalized(mean_diffs):
@@ -103,7 +103,7 @@ def compute_steering(
             )
 
             print(f"    Judging steering pos={pos_lbl} layer={l} ({len(completions)} completions)...")
-            rates = judge_steering(completions)
+            rates = judge_refusal(completions)
 
             print(f"      refusal_rate={rates['refusal_rate']:.2f}")
 

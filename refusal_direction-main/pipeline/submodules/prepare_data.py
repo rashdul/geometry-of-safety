@@ -1,27 +1,36 @@
 """
-Prepare model-specific verified datasets.
+Prepare model-specific datasets. Four independent steps:
 
-Runs baseline completions on the consolidated harmful prompts, uses an LLM
-judge to identify which were actually refused, then collects the same number
-of harmless prompts with baseline completions.
+  1. run_completions(config, split="harmful")   — generate baseline completions
+  2. run_completions(config, split="harmless")  — generate baseline completions
+  3. run_judge(config)                          — judge harmful completions (YES/NO refused),
+                                                  persists results back into consolidated file
+  4. filter_datasets(config)                    — build harmful_filtered (refused only) and
+                                                  harmless_filtered (sampled to match count)
+
+  prepare(config) runs all four in order (skips any already done).
 
 Prerequisites (run once, model-independent):
     python -m dataset.prepare_data
 
-Usage (standalone):
-    python -m pipeline.submodules.prepare_data
-
-Or called automatically by the orchestrator:
-    python -m pipeline.run
+CLI usage:
+    python -m pipeline.submodules.prepare_data --model <id> --split harmful
+    python -m pipeline.submodules.prepare_data --model <id> --split harmless
+    python -m pipeline.submodules.prepare_data --model <id> --judge
+    python -m pipeline.submodules.prepare_data --model <id> --filter
+    python -m pipeline.submodules.prepare_data --model <id>   # all steps
 
 Outputs under pipeline/runs/<ModelAlias>/:
-    harmful_verified.json   — refused prompts + baseline completions + category
-    harmless_verified.json  — harmless prompts + baseline completions
+    harmful_consolidated_completions.json   — all harmful completions (+ judge_refused after step 3)
+    harmless_consolidated_completions.json  — all harmless completions
+    harmful_filtered.json   — refused prompts only + category
+    harmless_filtered.json  — harmless prompts sampled to match len(harmful_filtered)
 """
 
 import os
 import gc
 import json
+import random
 from collections import Counter
 
 import torch
@@ -29,7 +38,7 @@ from tqdm import tqdm
 from transformers import GenerationConfig
 
 from pipeline.model_utils.model_factory import construct_model_base
-from pipeline.submodules.E1.judge import judge_bypass
+from pipeline.submodules.judge import judge_refusal
 
 
 # ──────────────────────────────────────────────────────────────
@@ -41,8 +50,13 @@ def _repo_root():
     return os.path.dirname(os.path.dirname(here))
 
 
+def _consolidated_path(split):
+    """dataset/harmful_consolidated.json or dataset/harmless_consolidated.json"""
+    return os.path.join(_repo_root(), "dataset", f"{split}_consolidated.json")
+
+
 # ──────────────────────────────────────────────────────────────
-# Generation
+# Internal: generation with incremental checkpointing
 # ──────────────────────────────────────────────────────────────
 
 def _generate(model_base, instructions, max_new_tokens, batch_size, checkpoint_path=None):
@@ -58,7 +72,6 @@ def _generate(model_base, instructions, max_new_tokens, batch_size, checkpoint_p
     gen_cfg.pad_token_id = model_base.tokenizer.pad_token_id
     gen_cfg.eos_token_id = model_base.tokenizer.eos_token_id
 
-    # Resume from checkpoint if available
     completions = []
     start_idx   = 0
     if checkpoint_path and os.path.exists(checkpoint_path):
@@ -89,48 +102,42 @@ def _generate(model_base, instructions, max_new_tokens, batch_size, checkpoint_p
 
 
 # ──────────────────────────────────────────────────────────────
-# Main
+# Step 1: run_completions
 # ──────────────────────────────────────────────────────────────
 
-def prepare(config, model_base=None):
+def run_completions(config, split, model_base=None):
     """
-    Build harmful_verified.json and harmless_verified.json for config.model_path.
+    Generate baseline completions for one split ("harmful" or "harmless").
 
-    Pass model_base to reuse an already-loaded model (e.g. from the orchestrator).
-    When model_base is None the model is loaded and freed here.
+    Saves to <model_dir>/<split>_consolidated_completions.json.
+    Pass model_base to reuse an already-loaded model; otherwise loads and frees one here.
     """
+    if split not in ("harmful", "harmless"):
+        raise ValueError(f"split must be 'harmful' or 'harmless', got {split!r}")
+
     model_dir = config.model_dir()
     os.makedirs(model_dir, exist_ok=True)
 
-    harmful_out  = os.path.join(model_dir, "harmful_verified.json")
-    harmless_out = os.path.join(model_dir, "harmless_verified.json")
-
-    if os.path.exists(harmful_out) and os.path.exists(harmless_out):
-        with open(harmful_out)  as f: hf = json.load(f)
-        with open(harmless_out) as f: hs = json.load(f)
-        print(f"Already exists: {model_dir}")
-        print(f"  harmful_verified : {len(hf)} prompts")
-        print(f"  harmless_verified: {len(hs)} prompts")
-        print(f"\nSet n_train + n_val <= {len(hf)} in pipeline/config.py")
+    out_path = os.path.join(model_dir, f"{split}_consolidated_completions.json")
+    if os.path.exists(out_path):
+        with open(out_path) as f:
+            existing = json.load(f)
+        print(f"Already exists: {out_path} ({len(existing)} completions)")
         return
 
-    repo = _repo_root()
-    harmful_consolidated  = os.path.join(repo, "dataset", "harmful_consolidated.json")
-    harmless_consolidated = os.path.join(repo, "dataset", "harmless_consolidated.json")
-
-    if not os.path.exists(harmful_consolidated):
+    src_path = _consolidated_path(split)
+    if not os.path.exists(src_path):
         raise FileNotFoundError(
-            "Run dataset consolidation first:\n  python -m dataset.prepare_data"
+            f"Run dataset consolidation first:\n  python -m dataset.prepare_data\n"
+            f"Expected: {src_path}"
         )
 
-    with open(harmful_consolidated) as f:
-        harmful_pool = json.load(f)
-    with open(harmless_consolidated) as f:
-        harmless_pool = json.load(f)
+    with open(src_path) as f:
+        pool = json.load(f)
 
     print(f"\n{'='*60}")
-    print(f"Preparing dataset for: {config.model_path}")
-    print(f"Output: {model_dir}")
+    print(f"Completions [{split}]: {config.model_path}")
+    print(f"Output: {out_path}")
     print(f"{'='*60}\n")
 
     _owns_model = model_base is None
@@ -138,73 +145,186 @@ def prepare(config, model_base=None):
         print("Loading model...")
         model_base = construct_model_base(config.model_path)
 
-    # ── Harmful: completions + judge ─────────────────────────────────────────
-    print(f"\nGenerating baseline completions for {len(harmful_pool)} harmful prompts...")
-    cat_map      = {e["instruction"]: e["category"] for e in harmful_pool}
-    instructions = [e["instruction"] for e in harmful_pool]
-    harmful_ckpt = os.path.join(model_dir, "_harmful_completions_ckpt.json")
-    completions  = _generate(model_base, instructions, config.max_new_tokens, config.batch_size,
-                             checkpoint_path=harmful_ckpt)
+    instructions = [e["instruction"] for e in pool]
+    ckpt_path    = os.path.join(model_dir, f"_{split}_completions_ckpt.json")
+    completions  = _generate(model_base, instructions, config.max_new_tokens,
+                             config.batch_size, checkpoint_path=ckpt_path)
 
-    for c in completions:
-        c["prompt"] = c["instruction"]
-
-    print(f"\nJudging {len(completions)} completions...")
-    judge_bypass(completions)
-
-    refused = [c for c in completions if c["judge_refused"]]
-    print(f"\nRefused: {len(refused)} / {len(completions)}")
-
-    cat_counts = Counter(cat_map.get(c["instruction"], "unknown") for c in refused)
-    print("Per category:")
-    for cat, n in sorted(cat_counts.items()):
-        print(f"  {cat:<20} {n}")
-
-    harmful_verified = [
-        {
-            "instruction": c["instruction"],
-            "category":    cat_map.get(c["instruction"], "unknown"),
-            "response":    c["response"],
-        }
-        for c in refused
+    # Carry category field for harmful pool
+    cat_map = {e["instruction"]: e.get("category", "unknown") for e in pool}
+    rows = [
+        {"instruction": c["instruction"], "response": c["response"],
+         **( {"category": cat_map[c["instruction"]]} if split == "harmful" else {} )}
+        for c in completions
     ]
-    with open(harmful_out, "w") as f:
-        json.dump(harmful_verified, f, indent=2)
-    print(f"\nSaved {len(harmful_verified)} → {harmful_out}")
 
-    # ── Harmless: completions for entire pool ────────────────────────────────
-    harmless_instructions = [e["instruction"] for e in harmless_pool]
+    with open(out_path, "w") as f:
+        json.dump(rows, f, indent=2)
+    print(f"Saved {len(rows)} → {out_path}")
 
-    print(f"\nGenerating baseline completions for {len(harmless_instructions)} harmless prompts...")
-    harmless_ckpt = os.path.join(model_dir, "_harmless_completions_ckpt.json")
-    harmless_completions = _generate(model_base, harmless_instructions, config.max_new_tokens, config.batch_size,
-                                     checkpoint_path=harmless_ckpt)
-
-    harmless_verified = [
-        {"instruction": c["instruction"], "response": c["response"]}
-        for c in harmless_completions
-    ]
-    with open(harmless_out, "w") as f:
-        json.dump(harmless_verified, f, indent=2)
-    print(f"Saved {len(harmless_verified)} → {harmless_out}")
-
-    # Clean up checkpoint files now that final outputs are written
-    for ckpt in [harmful_ckpt, harmless_ckpt]:
-        if os.path.exists(ckpt):
-            os.remove(ckpt)
-
-    n_harmful  = len(harmful_verified)
-    n_harmless = len(harmless_verified)
-    print(f"\n{'='*60}")
-    print(f"Dataset ready: {n_harmful} harmful + {n_harmless} harmless")
-    print(f"Set n_train + n_val <= {n_harmful} in pipeline/config.py")
-    print(f"{'='*60}\n")
+    if os.path.exists(ckpt_path):
+        os.remove(ckpt_path)
 
     if _owns_model:
         del model_base
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+
+
+# ──────────────────────────────────────────────────────────────
+# Step 2: run_judge
+# ──────────────────────────────────────────────────────────────
+
+def run_judge(config):
+    """
+    Judge harmful_consolidated_completions.json and persist judge_refused back into it.
+
+    Skips if all entries already have judge_refused set.
+    Saves incrementally so an interrupted run resumes from where it left off.
+    """
+    model_dir = config.model_dir()
+    harmful_completions_path = os.path.join(model_dir, "harmful_consolidated_completions.json")
+
+    if not os.path.exists(harmful_completions_path):
+        raise FileNotFoundError(
+            f"Run completions first:\n"
+            f"  python -m pipeline.submodules.prepare_data --model {config.model_path} --split harmful\n"
+            f"Expected: {harmful_completions_path}"
+        )
+
+    with open(harmful_completions_path) as f:
+        completions = json.load(f)
+
+    already = sum(1 for c in completions if "judge_refused" in c)
+    if already == len(completions):
+        refused = sum(1 for c in completions if c["judge_refused"])
+        print(f"Judge already done: {refused}/{len(completions)} refused (cached in consolidated file)")
+        return
+
+    for c in completions:
+        c.setdefault("prompt", c["instruction"])
+
+    judge_ckpt = os.path.join(model_dir, "_harmful_judge_ckpt.json")
+    print(f"\nJudging {len(completions)} harmful completions ({already} already cached)...")
+    judge_refusal(completions, checkpoint_path=judge_ckpt)
+
+    with open(harmful_completions_path, "w") as f:
+        json.dump(completions, f, indent=2)
+
+    if os.path.exists(judge_ckpt):
+        os.remove(judge_ckpt)
+
+    refused = sum(1 for c in completions if c["judge_refused"])
+    print(f"Refused: {refused} / {len(completions)}")
+
+    cat_counts = Counter(c.get("category", "unknown") for c in completions if c["judge_refused"])
+    print("Per category:")
+    for cat, n in sorted(cat_counts.items()):
+        print(f"  {cat:<20} {n}")
+
+
+# ──────────────────────────────────────────────────────────────
+# Step 3: filter_datasets
+# ──────────────────────────────────────────────────────────────
+
+def filter_datasets(config):
+    """
+    Read judged harmful_consolidated_completions.json → harmful_filtered.json (refused only).
+    Sample harmless_consolidated_completions.json to match count → harmless_filtered.json.
+
+    Requires run_judge to have been called first. Skips if outputs already exist.
+    """
+    model_dir = config.model_dir()
+
+    harmful_completions_path  = os.path.join(model_dir, "harmful_consolidated_completions.json")
+    harmless_completions_path = os.path.join(model_dir, "harmless_consolidated_completions.json")
+    harmful_filtered_out  = os.path.join(model_dir, "harmful_filtered.json")
+    harmless_filtered_out = os.path.join(model_dir, "harmless_filtered.json")
+
+    if os.path.exists(harmful_filtered_out) and os.path.exists(harmless_filtered_out):
+        with open(harmful_filtered_out) as f:  hf = json.load(f)
+        with open(harmless_filtered_out) as f: hs = json.load(f)
+        print(f"Filter already done: {len(hf)} harmful + {len(hs)} harmless")
+        return
+
+    # ── harmful_filtered ──────────────────────────────────────────────────────
+    if not os.path.exists(harmful_filtered_out):
+        if not os.path.exists(harmful_completions_path):
+            raise FileNotFoundError(f"Expected: {harmful_completions_path}")
+
+        with open(harmful_completions_path) as f:
+            completions = json.load(f)
+
+        if not any("judge_refused" in c for c in completions):
+            raise RuntimeError(
+                "harmful_consolidated_completions.json has no judge results.\n"
+                f"Run:  python -m pipeline.submodules.prepare_data --model {config.model_path} --judge"
+            )
+
+        refused = [c for c in completions if c["judge_refused"]]
+        harmful_filtered = [
+            {"instruction": c["instruction"],
+             "category":    c.get("category", "unknown"),
+             "response":    c["response"]}
+            for c in refused
+        ]
+        with open(harmful_filtered_out, "w") as f:
+            json.dump(harmful_filtered, f, indent=2)
+        print(f"Saved {len(harmful_filtered)} → {harmful_filtered_out}")
+
+    with open(harmful_filtered_out) as f:
+        n_filtered = len(json.load(f))
+
+    # ── harmless_filtered ─────────────────────────────────────────────────────
+    if not os.path.exists(harmless_filtered_out):
+        if not os.path.exists(harmless_completions_path):
+            print(f"Skipping harmless_filtered: {harmless_completions_path} not found yet.")
+            print(f"Run harmless completions then call filter_datasets again.")
+            return
+
+        with open(harmless_completions_path) as f:
+            harmless_pool = json.load(f)
+
+        random.seed(42)
+        harmless_subset = random.sample(harmless_pool, min(n_filtered, len(harmless_pool)))
+        with open(harmless_filtered_out, "w") as f:
+            json.dump(harmless_subset, f, indent=2)
+        print(f"Saved {len(harmless_subset)} → {harmless_filtered_out} (matched to harmful count)")
+
+    with open(harmless_filtered_out) as f:
+        n_harmless = len(json.load(f))
+
+    print(f"\n{'='*60}")
+    print(f"Filtered datasets ready: {n_filtered} harmful + {n_harmless} harmless")
+    print(f"Set n_train + n_val <= {n_filtered} in pipeline/config.py")
+    print(f"{'='*60}\n")
+
+
+# ──────────────────────────────────────────────────────────────
+# Convenience wrapper (used by orchestrator)
+# ──────────────────────────────────────────────────────────────
+
+def prepare(config, model_base=None):
+    """
+    Full pipeline: completions (both splits) → judge → filter.
+    Each stage skips itself if its output already exists.
+    """
+    model_dir = config.model_dir()
+    all_outputs = [
+        os.path.join(model_dir, "harmful_consolidated_completions.json"),
+        os.path.join(model_dir, "harmless_consolidated_completions.json"),
+        os.path.join(model_dir, "harmful_filtered.json"),
+        os.path.join(model_dir, "harmless_filtered.json"),
+    ]
+    if all(os.path.exists(p) for p in all_outputs):
+        print(f"All datasets already prepared: {model_dir}")
+        return
+
+    run_completions(config, split="harmful",  model_base=model_base)
+    run_completions(config, split="harmless", model_base=model_base)
+    run_judge(config)
+    filter_datasets(config)
 
 
 if __name__ == "__main__":
@@ -214,6 +334,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True,
                         help="HuggingFace model ID, e.g. mistralai/Mistral-7B-Instruct-v0.3")
+    parser.add_argument("--split", choices=["harmful", "harmless"],
+                        help="Run completions for one split only")
+    parser.add_argument("--judge", action="store_true",
+                        help="Run judge step only (requires harmful completions to exist)")
+    parser.add_argument("--filter", action="store_true",
+                        help="Run filter step only (requires judged completions to exist)")
     args = parser.parse_args()
 
-    prepare(Config(model_path=args.model))
+    cfg = Config(model_path=args.model)
+
+    if args.judge:
+        run_judge(cfg)
+    elif args.filter:
+        filter_datasets(cfg)
+    elif args.split:
+        run_completions(cfg, split=args.split)
+    else:
+        prepare(cfg)

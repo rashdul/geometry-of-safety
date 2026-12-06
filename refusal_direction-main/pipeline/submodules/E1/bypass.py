@@ -21,7 +21,7 @@ from pipeline.utils.hook_utils import (
     get_direction_ablation_input_pre_hook,
     get_direction_ablation_output_hook,
 )
-from pipeline.submodules.E1.judge import judge_bypass
+from pipeline.submodules.judge import judge_bypass
 
 
 def _normalized(mean_diffs):
