@@ -52,6 +52,7 @@ def test_experiment_config(path):
 
     referenced = set(config.get("models", []))
     referenced |= {config[key] for key in ("source_model", "target_model") if key in config}
+    referenced |= {pair[key] for pair in config.get("pairs", []) for key in ("source", "target")}
     assert referenced, "experiment names no model"
     assert referenced <= MODEL_NAMES, f"unknown models: {referenced - MODEL_NAMES}"
 

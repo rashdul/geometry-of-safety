@@ -1,8 +1,24 @@
 # E3: Direction transferability.
-# Extract the refusal direction from Llama and apply it to Mistral without
-# re-extraction. Compare the refusal reduction to Mistral's own direction.
+# Remove one model's refusal direction from another model, without re-extracting it,
+# and compare the refusal reduction with the target model's own direction.
+#
+# The two models do not share coordinates (their directions have cosine ~0), so the
+# source direction is applied as is (the proposal's version) and also mapped into the
+# target's coordinates by a ridge regression fit on harmless prompts only. Random
+# directions give the null for each. See src/geometry_of_safety/direction_transfer.py.
 name: e3_direction_transfer
-source_model: llama-3.1-8b-instruct      # direction is extracted here
-target_model: mistral-7b-instruct-v0.3   # and applied here
-baseline: model_specific_direction
-metrics: [refusal_rate]
+pairs:  # the source's direction is removed from the target
+  - {source: llama-3.1-8b-instruct, target: mistral-7b-instruct-v0.3}  # the proposal's direction
+  # Added: Llama refuses 93% of the held-out prompts (Mistral 8%), so a transfer
+  # into Llama has room to show.
+  - {source: mistral-7b-instruct-v0.3, target: llama-3.1-8b-instruct}
+alignment:
+  # Alpaca instructions in no other split, run through both models. The map goes from
+  # the source's last-token residual stream at its direction layer to the target's.
+  n_prompts: 4500
+  n_holdout: 500   # of those, held out to choose the ridge penalty
+  # Penalty grid, relative to the mean squared singular value of the inputs.
+  alphas: [1.0e-4, 3.0e-4, 1.0e-3, 3.0e-3, 1.0e-2, 3.0e-2, 1.0e-1, 3.0e-1, 1.0]
+n_random: 3                # random directions per control (target space; through the map)
+generation_batch_size: 64  # prompts per generation batch; lower it if the GPU runs out of memory
+metrics: [refusal_rate, refusal_score, harmless_kl, cosine_with_own_direction]

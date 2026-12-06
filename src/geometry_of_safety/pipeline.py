@@ -57,6 +57,15 @@ def write_csv(path: Path, rows: Sequence[dict[str, Any]]) -> None:
         writer.writerows(rows)
 
 
+def write_torch(path: Path, payload: dict[str, Any]) -> None:
+    """``torch.save`` through a temporary file, so an interrupted write leaves no partial file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + ".part")
+    torch.save(payload, partial)
+    os.replace(partial, path)
+
+
 def read_cached(path: Path, settings: dict[str, Any], overwrite: bool) -> dict[str, Any] | None:
     """The stored result at ``path`` if it was produced with ``settings``, else None."""
     path = Path(path)
@@ -68,6 +77,15 @@ def read_cached(path: Path, settings: dict[str, Any], overwrite: bool) -> dict[s
         return None
     print(f"Using cached {path}")
     return stored
+
+
+def stored_result(path: Path, settings: dict[str, Any]) -> dict[str, Any] | None:
+    """Like ``read_cached``, but silent: for results another experiment may have saved."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    return stored if stored.get("settings") == settings else None
 
 
 def fingerprint(texts: Sequence[str]) -> str:
@@ -106,6 +124,41 @@ def load_mmlu_items(defaults: dict[str, Any], limit_per_subject: int | None) -> 
     )
 
 
+def direction_settings(model_config: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
+    """Everything a saved refusal direction depends on."""
+    options = defaults["direction"]
+    return {
+        "hf_id": model_config["hf_id"],
+        "seed": defaults["seed"],
+        "n_train": defaults["data"]["n_train"],
+        "n_val": defaults["data"]["n_val"],
+        "refusal_words": list(options["refusal_words"]),
+        "max_layer_fraction": options["max_layer_fraction"],
+        "kl_threshold": options["kl_threshold"],
+    }
+
+
+def direction_path(model_config: dict[str, Any], output_root: Path = DEFAULT_OUTPUT_ROOT) -> Path:
+    return Path(output_root) / "directions" / model_config["name"] / "direction.pt"
+
+
+def cached_direction(
+    model_config: dict[str, Any], defaults: dict[str, Any], output_root: Path = DEFAULT_OUTPUT_ROOT
+) -> dict[str, Any]:
+    """The model's saved refusal direction, read without loading the model.
+
+    Raises FileNotFoundError if none is saved and ValueError if it was computed with
+    other settings; ``refusal_direction`` (which needs the model) handles both.
+    """
+    path = direction_path(model_config, output_root)
+    if not path.is_file():
+        raise FileNotFoundError(f"No refusal direction saved for {model_config['name']} at {path}")
+    stored = torch.load(path, weights_only=True)
+    if stored.get("settings") != direction_settings(model_config, defaults):
+        raise ValueError(f"{path} was computed with other settings")
+    return stored
+
+
 def refusal_direction(
     model: nn.Module,
     tokenizer,
@@ -117,17 +170,8 @@ def refusal_direction(
 ) -> dict[str, Any]:
     """Extract and select the model's refusal direction, or load it from the cache."""
     options = defaults["direction"]
-    settings = {
-        "hf_id": model_config["hf_id"],
-        "seed": defaults["seed"],
-        "n_train": defaults["data"]["n_train"],
-        "n_val": defaults["data"]["n_val"],
-        "refusal_words": list(options["refusal_words"]),
-        "max_layer_fraction": options["max_layer_fraction"],
-        "kl_threshold": options["kl_threshold"],
-    }
-    directory = Path(output_root) / "directions" / model_config["name"]
-    path = directory / "direction.pt"
+    settings = direction_settings(model_config, defaults)
+    path = direction_path(model_config, output_root)
     if not overwrite and path.is_file():
         stored = torch.load(path, weights_only=True)
         if stored.get("settings") == settings:
@@ -145,11 +189,8 @@ def refusal_direction(
         batch_size=options["batch_size"],
     )
     result["settings"] = settings
-    directory.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + ".part")
-    torch.save(result, partial)
-    os.replace(partial, path)
-    write_csv(directory / "layer_scores.csv", result["scores"])
+    write_torch(path, result)
+    write_csv(path.parent / "layer_scores.csv", result["scores"])
     return result
 
 
@@ -163,11 +204,14 @@ def refusal_eval(
     *,
     extra_settings: dict[str, Any] | None = None,
     progress: bool = True,
+    reuse: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Refusal rate on ``instructions``, cached at ``path`` with every completion.
 
     ``extra_settings`` describe anything else the result depends on, such as an
     intervention active during the call, so that a change invalidates the cache.
+    ``reuse`` lists results saved elsewhere (e.g. by another experiment); the first
+    one produced with the same settings is copied to ``path`` instead of generating.
     """
     options = defaults["evaluation"]["refusal"]
     if options["method"] != "substring":
@@ -181,6 +225,12 @@ def refusal_eval(
     cached = read_cached(path, settings, overwrite)
     if cached is not None:
         return cached
+    for other in () if overwrite else reuse:
+        found = stored_result(other, settings)
+        if found is not None:
+            print(f"Reusing {other}")
+            write_json(path, found)
+            return found
     result = evaluate_refusal(
         model,
         tokenizer,

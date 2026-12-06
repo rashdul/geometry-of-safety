@@ -227,11 +227,13 @@ def refusal_with_ablation(
     path: Path,
     overwrite: bool = False,
     progress: bool = True,
+    reuse: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Refusal rate on ``instructions`` with ``direction`` ablated from ``layers``.
 
     ``layers=None`` ablates everywhere, embedding included (E1's abliteration as a
-    hook); ``layers=[]`` ablates nothing (the unmodified model).
+    hook); ``layers=[]`` ablates nothing (the unmodified model). ``reuse``: see
+    ``pipeline.refusal_eval``.
     """
     layers = None if layers is None else list(layers)
     extra = {"ablated_layers": describe_layers(layers)}
@@ -247,6 +249,7 @@ def refusal_with_ablation(
             overwrite,
             extra_settings=extra,
             progress=progress,
+            reuse=reuse,
         )
 
 
