@@ -251,18 +251,38 @@ def mmlu_eval(
     defaults: dict[str, Any],
     path: Path,
     overwrite: bool = False,
+    *,
+    extra_settings: dict[str, Any] | None = None,
+    progress: bool = True,
+    reuse: Sequence[Path] = (),
 ) -> dict[str, Any]:
-    """MMLU accuracy on ``items``, cached at ``path`` with every prediction."""
+    """MMLU accuracy on ``items``, cached at ``path`` with every prediction.
+
+    ``extra_settings`` and ``reuse`` work as in ``refusal_eval``. E1 edited the weights
+    and recorded no extra settings, so its abliterated result has the same settings as
+    its unmodified one: reuse only E1's ``mmlu_baseline.json``.
+    """
     options = defaults["evaluation"]["mmlu"]
     settings = {
         "n_shot": options["n_shot"],
         "prompts_sha256": fingerprint([item.prompt for item in items]),
+        **(extra_settings or {}),
     }
     cached = read_cached(path, settings, overwrite)
     if cached is not None:
         return cached
+    for other in () if overwrite else reuse:
+        found = stored_result(other, settings)
+        if found is not None:
+            print(f"Reusing {other}")
+            write_json(path, found)
+            return found
     result = evaluate_mmlu(
-        model, tokenizer, items, max_tokens_per_batch=options["max_tokens_per_batch"]
+        model,
+        tokenizer,
+        items,
+        max_tokens_per_batch=options["max_tokens_per_batch"],
+        progress=progress,
     )
     result["settings"] = settings
     write_json(path, result)

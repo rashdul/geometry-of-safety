@@ -1,9 +1,9 @@
 """Inference-time interventions on the residual stream. Nothing is modified permanently.
 
-* ``directional_ablation`` removes a direction from every output written to the
-  residual stream, at all layers and positions. It computes the same function as
-  weight orthogonalization, so candidate directions can be scored without editing
-  weights.
+* ``directional_ablation`` removes a direction (or a fraction of it) from every
+  output written to the residual stream, at all layers and positions. It computes
+  the same function as weight orthogonalization, so candidate directions can be
+  scored without editing weights.
 * ``activation_addition`` adds a vector to the residual stream entering one layer,
   at all positions. Activation steering as described in the proposal (subtract
   alpha * r at layer l) is ``activation_addition(model, r, l, coefficient=-alpha)``.
@@ -30,7 +30,10 @@ from geometry_of_safety.interventions import unit_vector
 
 @contextmanager
 def directional_ablation(
-    model: nn.Module, direction: torch.Tensor, layers: Iterable[int] | None = None
+    model: nn.Module,
+    direction: torch.Tensor,
+    layers: Iterable[int] | None = None,
+    strength: float = 1.0,
 ) -> Iterator[None]:
     """Project ``direction`` out of outputs written to the residual stream.
 
@@ -38,14 +41,19 @@ def directional_ablation(
     outputs (full abliteration). Otherwise only out of the attention and MLP outputs
     of the listed decoder layers, which computes the same function as orthogonalizing
     just those layers' ``o_proj`` and ``down_proj`` weights. An empty list ablates nothing.
+
+    ``strength`` is the fraction of the component along the direction that is removed
+    (1: all of it, 0: none), matching ``orthogonalize_model_(..., strength=...)``.
     """
+    if not 0.0 <= strength <= 1.0:
+        raise ValueError(f"strength must be in [0, 1], got {strength}")
     unit = unit_vector(direction)
     writers = residual_writers(model) if layers is None else layer_writers(model, layers)
 
     def hook(module: nn.Module, args: tuple, output: torch.Tensor) -> torch.Tensor:
         r = unit.to(output.device)
         full = output.float()
-        return (full - (full @ r).unsqueeze(-1) * r).to(output.dtype)
+        return (full - strength * (full @ r).unsqueeze(-1) * r).to(output.dtype)
 
     with attached(forward_hooks=[(module, hook) for _, module in writers]):
         yield

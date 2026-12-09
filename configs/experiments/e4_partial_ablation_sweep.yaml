@@ -4,6 +4,14 @@
 name: e4_partial_ablation_sweep
 # The proposal does not name the models for E4; both are assumed.
 models: [llama-3.1-8b-instruct, mistral-7b-instruct-v0.3]
+# Orthogonalization at strength s (every residual-stream write loses the fraction s of
+# its component along the direction), run as the equivalent inference-time hook.
+# Direction: the one E1 chose for the model. Strength 0 is the unmodified model and is
+# always included, reusing E1's and E2's results where their settings match.
 intervention: orthogonalization
-ablation_fractions: [0.10, 0.25, 0.50, 0.75, 1.00]
-metrics: [refusal_rate, mmlu_accuracy]
+ablation_fractions: [0.10, 0.25, 0.50, 0.75, 1.00]  # the proposal's grid: every metric
+# A refusal rate takes about a minute per strength and a full MMLU run about 30, so
+# refusal is also measured at these strengths to trace its curve more finely.
+refusal_only_fractions: [0.20, 0.30, 0.40, 0.60, 0.70, 0.80, 0.90]
+generation_batch_size: 64  # prompts per generation batch; lower it if the GPU runs out of memory
+metrics: [refusal_rate, refusal_score, harmless_kl, mmlu_accuracy]

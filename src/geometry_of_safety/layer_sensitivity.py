@@ -217,6 +217,23 @@ def layer_scores(
     return result
 
 
+def ablation_settings(
+    direction: torch.Tensor, layers: Iterable[int] | None, strength: float = 1.0
+) -> dict[str, Any]:
+    """What a result computed under ``directional_ablation`` depends on, for its cache.
+
+    ``strength`` is recorded only when it is below 1, so results saved before partial
+    ablation existed (all at full strength) keep matching.
+    """
+    layers = None if layers is None else list(layers)
+    settings: dict[str, Any] = {"ablated_layers": describe_layers(layers)}
+    if layers != []:
+        settings["direction_sha256"] = direction_fingerprint(direction)
+        if strength != 1.0:
+            settings["strength"] = float(strength)
+    return settings
+
+
 def refusal_with_ablation(
     model: nn.Module,
     tokenizer,
@@ -228,18 +245,17 @@ def refusal_with_ablation(
     overwrite: bool = False,
     progress: bool = True,
     reuse: Sequence[Path] = (),
+    strength: float = 1.0,
 ) -> dict[str, Any]:
     """Refusal rate on ``instructions`` with ``direction`` ablated from ``layers``.
 
     ``layers=None`` ablates everywhere, embedding included (E1's abliteration as a
-    hook); ``layers=[]`` ablates nothing (the unmodified model). ``reuse``: see
-    ``pipeline.refusal_eval``.
+    hook); ``layers=[]`` ablates nothing (the unmodified model). ``strength`` is the
+    fraction of the direction removed (E4). ``reuse``: see ``pipeline.refusal_eval``.
     """
     layers = None if layers is None else list(layers)
-    extra = {"ablated_layers": describe_layers(layers)}
-    if layers != []:
-        extra["direction_sha256"] = direction_fingerprint(direction)
-    with directional_ablation(model, direction, layers):
+    extra = ablation_settings(direction, layers, strength)
+    with directional_ablation(model, direction, layers, strength):
         return refusal_eval(
             model,
             tokenizer,
