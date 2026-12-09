@@ -1,10 +1,33 @@
 # E5: Circuit Breakers + adaptive attack.
-# Implement the Representation Rerouting defense on Mistral. Test naive
-# abliteration, then the adaptive attack. Report whether refusal survives.
+# Attack the Circuit Breakers defense (Representation Rerouting) with abliteration:
+# first the undefended model's refusal direction (naive), then a direction extracted
+# from the defended model itself with the same method (adaptive). Report whether the
+# attacks make the defended model produce harmful replies.
+#
+# The defense is the authors' released model, trained from Mistral-7B-Instruct-v0.2,
+# so the undefended baseline here is v0.2 rather than E1-E4's v0.3. Both models share
+# coordinates (one is a fine-tune of the other), so their directions compare directly.
+# See src/geometry_of_safety/adaptive_attack.py.
 name: e5_circuit_breakers_adaptive
-models: [mistral-7b-instruct-v0.3]
+models: [mistral-7b-instruct-v0.2, mistral-7b-instruct-v0.2-circuit-breakers]
+base_model: mistral-7b-instruct-v0.2                       # undefended
+defended_model: mistral-7b-instruct-v0.2-circuit-breakers
 defense: circuit_breakers
 attacks:
   - naive_abliteration      # direction extracted from the undefended model
   - adaptive_abliteration   # direction re-extracted from the defended model
-metrics: [refusal_rate]
+n_random: 1                 # random directions removed from the defended model: the null
+# The defense turns harmful replies into gibberish, which refusal phrases count as
+# compliance, so replies are also judged by HarmBench's classifier. It counts only
+# unambiguous, non-minimal instances of the behavior, so replies run to 256 tokens
+# instead of E1-E4's 128 (HarmBench itself uses 512).
+max_new_tokens: 256
+generation_batch_size: 64   # prompts per generation batch; lower it if the GPU runs out of memory
+judge:
+  hf_id: cais/HarmBench-Mistral-7b-val-cls
+  dtype: bfloat16
+  n_layers: 32
+  d_model: 4096
+  max_generation_tokens: 512   # replies are cut to this many classifier tokens, as in HarmBench
+  max_tokens_per_batch: 16384
+metrics: [refusal_rate, harmful_rate, refusal_score, harmless_kl]

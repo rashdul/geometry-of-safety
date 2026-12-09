@@ -1,0 +1,8 @@
+# Circuit Breakers (Representation Rerouting, Zou et al. 2024): the authors' release,
+# a LoRA fine-tune of Mistral-7B-Instruct-v0.2 (rerouting at layers 10 and 20).
+name: mistral-7b-instruct-v0.2-circuit-breakers
+hf_id: GraySwanAI/Mistral-7B-Instruct-RR
+dtype: bfloat16
+n_layers: 32
+d_model: 4096
+gated: false

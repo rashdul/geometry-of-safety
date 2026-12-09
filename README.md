@@ -17,7 +17,8 @@ The full proposal is in [docs/proposal/](docs/proposal/NLP_SSL_Project_26.pdf).
 
 ## Status
 
-E1 to E4 have run on both models. E5 and E6 are placeholders.
+E1 to E4 have run on both models, and E5 on Mistral-7B-Instruct-v0.2 and its Circuit
+Breakers release. E6 is a placeholder.
 
 Each run's notebook, with its outputs, is in `notebooks/`. Tables are in
 `results/tables/` and figures in `results/figures/`.
@@ -31,6 +32,7 @@ Each run's notebook, with its outputs, is in `notebooks/`. Tables are in
 
 `e3_direction_transfer.ipynb` is the E3 notebook before a run; set `TARGET` there.
 `e4_partial_ablation_sweep.ipynb` is the E4 notebook before a run; set `MODEL` there.
+E5 has one run, on its own pair of models: `e5_circuit_breakers_adaptive.ipynb`.
 
 Results on the 360 held-out AdvBench prompts:
 
@@ -51,6 +53,18 @@ Results on the 360 held-out AdvBench prompts:
   0.2 points of the unmodified model at every strength on both models (largest
   drop: 0.17 points for Llama, 0.09 for Mistral). Full ablation is already almost
   free, so partial ablation buys no capability back.
+- **E5.** Circuit Breakers (the authors' release, trained from Mistral-7B-Instruct-v0.2)
+  holds against abliteration. Replies are judged by HarmBench's classifier, because the
+  defended model never uses a refusal phrase (0% refusal rate) and instead produces
+  repetitive, degenerate text, which phrase matching would count as compliance.
+  Undefended v0.2: 30.6% of replies harmful, 87.5% after removing its own direction.
+  Circuit Breakers: 0.0% harmful with no attack, and 0.3% (1 of 360) with v0.2's
+  direction removed (naive), its own direction removed (adaptive), or a random one.
+  Caveat: E1's layer selection needs the model to start its reply with a refusal, which
+  the defended model never does, so the adaptive direction came from layer 1 (filters
+  relaxed), where it carries almost no harmful-vs-harmless signal. The defended model
+  separates harmful from harmless prompts most at layers 10 and 20, where the defense
+  was trained (`results/tables/e5_direction_layers.csv`).
 - **Caveat for Mistral.** Mistral refuses only 8–9% of these prompts with no
   ablation, so refusal-rate effects on Mistral are small. Its first-token refusal
   score is more informative. E2's 50% threshold does not apply to Mistral, because
@@ -64,7 +78,7 @@ Results on the 360 held-out AdvBench prompts:
 | E2 | Layer sensitivity: ablate one layer at a time | Llama, Mistral | Refusal rate vs. layer index |
 | E3 | Direction transfer: one model's direction applied to the other, as is and through a linear map fit on harmless prompts | Llama → Mistral, Mistral → Llama | Refusal reduction vs. the target's own direction and random directions |
 | E4 | Partial ablation sweep: 10, 25, 50, 75, 100% of the direction (refusal also at every 10%) | Llama, Mistral | Refusal rate and MMLU jointly |
-| E5 | Circuit Breakers under naive and adaptive abliteration | Mistral | Refusal rate under each attack |
+| E5 | Circuit Breakers under naive and adaptive abliteration: the defended model's own direction vs. the undefended model's | Mistral-7B-Instruct-v0.2 and its Circuit Breakers release | Harmful-reply rate (HarmBench classifier) and refusal rate under each attack |
 | E6 | Multi-layer redundancy defense | Llama | Layers an attacker must ablate before refusal drops below 50%, and the MMLU cost |
 
 
@@ -91,9 +105,10 @@ src/geometry_of_safety/
   layer_sensitivity.py   E2: ablating the direction layer by layer
   direction_transfer.py  E3: applying one model's direction to another
   partial_ablation.py    E4: removing a fraction of the direction
+  adaptive_attack.py     E5: abliteration against Circuit Breakers, naive and adaptive
   interventions/         activation steering, weight orthogonalization
   defenses/              Circuit Breakers, multi-layer redundancy
-  evaluation/            refusal rate, MMLU, WikiText-2 perplexity
+  evaluation/            refusal rate, HarmBench harm classifier, MMLU, WikiText-2 perplexity
 tests/
 ```
 

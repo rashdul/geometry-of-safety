@@ -15,6 +15,8 @@ dependencies = [
     "accelerate",
     "datasets",
     "jinja2",             # chat templates
+    "sentencepiece",      # tokenizers shipped only as tokenizer.model (the HarmBench judge, E5)
+    "protobuf",           # needed by transformers to convert such a tokenizer
     "peft",               # LoRA fine-tuning for the defenses (E5, E6)
     "numpy",
     "pandas",

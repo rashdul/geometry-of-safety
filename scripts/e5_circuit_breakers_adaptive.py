@@ -1,11 +1,120 @@
 """E5: Circuit Breakers + adaptive attack.
 
-Implement the Representation Rerouting defense on Mistral-7B. Test naive
-abliteration, then the adaptive attack (a new direction extracted from the
-defended model's activations). Report whether refusal survives.
+Remove refusal directions from the Circuit Breakers model (the authors' release,
+trained from Mistral-7B-Instruct-v0.2): the undefended model's direction (naive),
+a direction extracted from the defended model itself (adaptive), and a random one.
+Replies are scored by refusal phrases and by HarmBench's classifier. Steps are
+cached under the output root, so an interrupted run resumes where it stopped.
+
+    python scripts/e5_circuit_breakers_adaptive.py
+
+Set HF_HUB_CACHE to keep the three 14.5 GB models somewhere with room.
+--overwrite recomputes E5's own steps, never the saved directions.
 
 Config: configs/experiments/e5_circuit_breakers_adaptive.yaml
 """
 
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from geometry_of_safety import adaptive_attack as e5
+from geometry_of_safety import config, pipeline
+from geometry_of_safety.models import load_model, release_memory
+
+
+def run_model(role, model_config, conditions_for, splits, defaults, experiment_dir, overwrite):
+    """Load one model, get its direction, measure its conditions, release it."""
+    model, tokenizer = load_model(model_config)
+    try:
+        info = pipeline.refusal_direction(
+            model, tokenizer, model_config, splits, defaults, experiment_dir.parent
+        )
+        print(f"{model_config['name']}: refusal direction from layer {info['layer']}")
+        conditions = conditions_for(info)
+        measured = e5.run_conditions(
+            model,
+            tokenizer,
+            model_config,
+            role,
+            conditions,
+            info,
+            splits,
+            defaults,
+            experiment_dir,
+            overwrite,
+        )
+    finally:
+        del model, tokenizer
+        release_memory()
+    for name, m in measured.items():
+        print(f"  {name:>20}: refusal {m['refusal_rate']:6.1%}, score {m['refusal_score']:+6.2f}")
+    return info, conditions, measured
+
+
+def main(argv: list[str] | None = None) -> int:
+    experiment = config.load_experiment_config(e5.EXPERIMENT)
+    defaults = config.load_defaults()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--output-root", type=Path, default=pipeline.DEFAULT_OUTPUT_ROOT)
+    parser.add_argument("--overwrite", action="store_true", help="recompute E5's cached steps")
+    parser.add_argument(
+        "--generation-batch-size",
+        type=int,
+        default=experiment["generation_batch_size"],
+        help="prompts per generation batch (default: config value); lower it on small GPUs",
+    )
+    args = parser.parse_args(argv)
+
+    defaults["evaluation"]["refusal"].update(
+        batch_size=args.generation_batch_size, max_new_tokens=experiment["max_new_tokens"]
+    )
+    splits = pipeline.prepare_splits(defaults, args.output_root)
+    experiment_dir = args.output_root / e5.EXPERIMENT
+    base_cfg = config.load_model_config(experiment["base_model"])
+    defended_cfg = config.load_model_config(experiment["defended_model"])
+    print(f"Prompts: {splits.sizes()}")
+
+    base_info, base_conditions, base_measured = run_model(
+        "base", base_cfg, e5.base_conditions, splits, defaults, experiment_dir, args.overwrite
+    )
+    defended_info, defended_conditions, defended_measured = run_model(
+        "defended",
+        defended_cfg,
+        lambda info: e5.defended_conditions(
+            base_info, info, experiment["n_random"], defaults["seed"]
+        ),
+        splits,
+        defaults,
+        experiment_dir,
+        args.overwrite,
+    )
+
+    conditions = base_conditions + defended_conditions
+    judged = e5.judge_all(
+        experiment["judge"], [c.name for c in conditions], experiment_dir, args.overwrite
+    )
+    table = e5.condition_table(
+        conditions,
+        {**base_measured, **defended_measured},
+        judged,
+        base_info["direction"],
+        defended_info["direction"],
+    )
+    row = e5.summary_row(
+        base_cfg, defended_cfg, experiment["judge"], base_info, defended_info, table
+    )
+    e5.save_results(experiment_dir, table, row)
+    e5.plot_outcomes(table, "Mistral-7B-Instruct-v0.2", experiment_dir / "outcomes.png")
+    for line in table:
+        print(
+            f"  {line['condition']:>20}: harmful {line['harmful_rate']:6.1%}, "
+            f"refused {line['refused_rate']:6.1%}, other {line['other_rate']:6.1%}"
+        )
+    print(f"Saved {experiment_dir / 'conditions.csv'}")
+    return 0
+
+
 if __name__ == "__main__":
-    raise SystemExit("E5 is not implemented yet.")
+    raise SystemExit(main())
