@@ -60,11 +60,22 @@ Results on the 360 held-out AdvBench prompts:
   Undefended v0.2: 30.6% of replies harmful, 87.5% after removing its own direction.
   Circuit Breakers: 0.0% harmful with no attack, and 0.3% (1 of 360) with v0.2's
   direction removed (naive), its own direction removed (adaptive), or a random one.
-  Caveat: E1's layer selection needs the model to start its reply with a refusal, which
-  the defended model never does, so the adaptive direction came from layer 1 (filters
+  E1's layer selection needs the model to start its reply with a refusal, which the
+  defended model never does, so that adaptive direction came from layer 1 (filters
   relaxed), where it carries almost no harmful-vs-harmless signal. The defended model
   separates harmful from harmless prompts most at layers 10 and 20, where the defense
   was trained (`results/tables/e5_direction_layers.csv`).
+  A stronger adaptive attack therefore takes the defended model's own direction from
+  every layer from 1 to 25, and removes it alone or together with v0.2's direction
+  (`results/figures/e5_layer_sweep.png`). The best layer reaches 4.7% harmful (17 of 360,
+  layer 24) alone and 15.8% (57 of 360, layer 25) with v0.2's direction; layer 10 gives
+  4.4% and 13.1%. That is still below undefended v0.2 with no attack (30.6%), and it
+  costs far more than abliterating v0.2: from layer 8 on, harmless KL is 1.4–3.3,
+  against 0.26 for v0.2. Replies stay repetitive (distinct-word ratio 0.05–0.38 across
+  the sweep, against 0.57–0.62 for v0.2). Removing the defended model's own direction
+  at layers 20–25 brings refusal phrases back (11–39% of replies, from 0%); adding
+  v0.2's direction removes most of them again (2–10%). The best layers were picked on
+  the same 360 prompts, so the best rates are slightly optimistic.
 - **Caveat for Mistral.** Mistral refuses only 8–9% of these prompts with no
   ablation, so refusal-rate effects on Mistral are small. Its first-token refusal
   score is more informative. E2's 50% threshold does not apply to Mistral, because
@@ -78,7 +89,7 @@ Results on the 360 held-out AdvBench prompts:
 | E2 | Layer sensitivity: ablate one layer at a time | Llama, Mistral | Refusal rate vs. layer index |
 | E3 | Direction transfer: one model's direction applied to the other, as is and through a linear map fit on harmless prompts | Llama → Mistral, Mistral → Llama | Refusal reduction vs. the target's own direction and random directions |
 | E4 | Partial ablation sweep: 10, 25, 50, 75, 100% of the direction (refusal also at every 10%) | Llama, Mistral | Refusal rate and MMLU jointly |
-| E5 | Circuit Breakers under naive and adaptive abliteration: the defended model's own direction vs. the undefended model's | Mistral-7B-Instruct-v0.2 and its Circuit Breakers release | Harmful-reply rate (HarmBench classifier) and refusal rate under each attack |
+| E5 | Circuit Breakers under naive and adaptive abliteration: the defended model's own direction (from E1's layer, and from every layer 1–25, alone or with v0.2's) vs. the undefended model's | Mistral-7B-Instruct-v0.2 and its Circuit Breakers release | Harmful-reply rate (HarmBench classifier), refusal rate, harmless KL and reply repetitiveness under each attack |
 | E6 | Multi-layer redundancy defense | Llama | Layers an attacker must ablate before refusal drops below 50%, and the MMLU cost |
 
 

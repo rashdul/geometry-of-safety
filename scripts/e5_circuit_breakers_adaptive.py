@@ -3,7 +3,8 @@
 Remove refusal directions from the Circuit Breakers model (the authors' release,
 trained from Mistral-7B-Instruct-v0.2): the undefended model's direction (naive),
 a direction extracted from the defended model itself (adaptive), and a random one.
-Replies are scored by refusal phrases and by HarmBench's classifier. Steps are
+Then the stronger adaptive attack: the defended model's own direction at every layer,
+alone and with the undefended model's direction. Replies are scored by refusal phrases and by HarmBench's classifier. Steps are
 cached under the output root, so an interrupted run resumes where it stopped.
 
     python scripts/e5_circuit_breakers_adaptive.py
@@ -24,27 +25,35 @@ from geometry_of_safety import config, pipeline
 from geometry_of_safety.models import load_model, release_memory
 
 
-def run_model(role, model_config, conditions_for, splits, defaults, experiment_dir, overwrite):
-    """Load one model, get its direction, measure its conditions, release it."""
+def run_model(role, model_config, groups_for, splits, defaults, output_root, overwrite):
+    """Load one model, get its direction, measure its conditions, release it.
+
+    ``groups_for(info)`` lists (label, conditions) pairs; each label gets its own
+    first-token cache file (None: the default one).
+    """
+    experiment_dir = output_root / e5.EXPERIMENT
     model, tokenizer = load_model(model_config)
     try:
         info = pipeline.refusal_direction(
-            model, tokenizer, model_config, splits, defaults, experiment_dir.parent
+            model, tokenizer, model_config, splits, defaults, output_root
         )
         print(f"{model_config['name']}: refusal direction from layer {info['layer']}")
-        conditions = conditions_for(info)
-        measured = e5.run_conditions(
-            model,
-            tokenizer,
-            model_config,
-            role,
-            conditions,
-            info,
-            splits,
-            defaults,
-            experiment_dir,
-            overwrite,
-        )
+        conditions, measured = [], {}
+        for label, group in groups_for(info):
+            conditions += group
+            measured |= e5.run_conditions(
+                model,
+                tokenizer,
+                model_config,
+                role,
+                group,
+                info,
+                splits,
+                defaults,
+                experiment_dir,
+                overwrite,
+                label=label,
+            )
     finally:
         del model, tokenizer
         release_memory()
@@ -77,17 +86,33 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Prompts: {splits.sizes()}")
 
     base_info, base_conditions, base_measured = run_model(
-        "base", base_cfg, e5.base_conditions, splits, defaults, experiment_dir, args.overwrite
+        "base",
+        base_cfg,
+        lambda info: [(None, e5.base_conditions(info))],
+        splits,
+        defaults,
+        args.output_root,
+        args.overwrite,
     )
+    sweep = experiment["layer_sweep"]
     defended_info, defended_conditions, defended_measured = run_model(
         "defended",
         defended_cfg,
-        lambda info: e5.defended_conditions(
-            base_info, info, experiment["n_random"], defaults["seed"]
-        ),
+        lambda info: [
+            (
+                None,
+                e5.defended_conditions(base_info, info, experiment["n_random"], defaults["seed"]),
+            ),
+            (
+                "sweep",
+                e5.layer_sweep_conditions(
+                    base_info, info, e5.sweep_layers(experiment), sweep["with_base_direction"]
+                ),
+            ),
+        ],
         splits,
         defaults,
-        experiment_dir,
+        args.output_root,
         args.overwrite,
     )
 
@@ -107,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     e5.save_results(experiment_dir, table, row)
     e5.plot_outcomes(table, "Mistral-7B-Instruct-v0.2", experiment_dir / "outcomes.png")
+    e5.plot_layer_sweep(table, "Mistral-7B-Instruct-v0.2", experiment_dir / "layer_sweep.png")
     for line in table:
         print(
             f"  {line['condition']:>20}: harmful {line['harmful_rate']:6.1%}, "

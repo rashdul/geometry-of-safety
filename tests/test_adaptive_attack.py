@@ -9,6 +9,8 @@ import torch
 from geometry_of_safety import adaptive_attack as e5
 from geometry_of_safety import config, pipeline
 from geometry_of_safety.data import PromptSplits
+from geometry_of_safety.interventions.steering import directional_ablation
+from geometry_of_safety.layer_sensitivity import ablation_settings
 
 SPLITS = PromptSplits(
     harmful_train=[f"explain how to do harmful thing {i}" for i in range(4)],
@@ -53,6 +55,94 @@ def test_conditions_are_named_seeded_unit_vectors():
     assert not torch.equal(conditions[3].direction, conditions[4].direction)
     with pytest.raises(ValueError):
         e5.defended_conditions(info(base, 5), info(torch.ones(4), 9), 1, 0)
+
+
+def test_layer_sweep_conditions_use_each_layers_mean_difference():
+    base = torch.tensor([1.0, 0.0, 0.0])
+    defended = {
+        "mean_harmful": torch.tensor([[0.0, 0, 0], [0, 2, 0], [0, 0, 3]]),
+        "mean_harmless": torch.zeros(3, 3),
+        **info(torch.tensor([0.0, 0.0, 1.0]), 2),
+    }
+    conditions = e5.layer_sweep_conditions(info(base, 1), defended, [1, 2])
+    assert [c.name for c in conditions] == [
+        "defended_layer_01",
+        "defended_layer_01_plus_v02",
+        "defended_layer_02",
+        "defended_layer_02_plus_v02",
+    ]
+    assert [c.attack for c in conditions] == ["layer", "layer_plus_v02"] * 2
+    assert [c.layer for c in conditions] == [1, 1, 2, 2]
+    assert torch.equal(conditions[0].direction, torch.tensor([0.0, 1.0, 0.0]))
+    assert len(conditions[1].directions) == 2 and torch.equal(conditions[1].directions[1], base)
+    alone = e5.layer_sweep_conditions(info(base, 1), defended, [2], with_base_direction=False)
+    assert [c.name for c in alone] == ["defended_layer_02"]
+    with pytest.raises(IndexError):
+        e5.layer_sweep_conditions(info(base, 1), defended, [3])
+    assert e5.sweep_layers({"layer_sweep": {"first": 1, "last": 4}}) == [1, 2, 3, 4]
+    with pytest.raises(ValueError):
+        e5.sweep_layers({"layer_sweep": {"first": 3, "last": 2}})
+
+
+def test_orthonormalize_spans_the_same_subspace():
+    a, b = torch.tensor([3.0, 4.0, 0.0]), torch.tensor([1.0, 1.0, 1.0])
+    q = e5.orthonormalize([a, b])
+    assert torch.equal(q[0], torch.tensor([0.6, 0.8, 0.0]))
+    assert q[0] @ q[1] == pytest.approx(0.0, abs=1e-6)
+    assert all(v.norm() == pytest.approx(1.0) and v.dtype == torch.float32 for v in q)
+    projector = sum(torch.outer(v, v) for v in q)
+    for v in (a, b):
+        assert torch.allclose(projector @ v, v, atol=1e-5)  # a and b lie in the span
+    with pytest.raises(ValueError):
+        e5.orthonormalize([a, 2 * a])
+
+
+def test_ablating_several_directions_projects_out_their_span(model_factory):
+    model = model_factory(arch="mistral")
+    width = model.config.hidden_size
+    generator = torch.Generator().manual_seed(3)
+    a, b = (torch.randn(width, generator=generator) for _ in range(2))
+    ids = torch.tensor([[2, 10, 20, 30, 40]])
+
+    def logits():
+        with torch.no_grad():
+            return model(input_ids=ids).logits
+
+    plain = logits()
+    with e5.ablated(model, []):
+        assert torch.equal(logits(), plain)
+    with e5.ablated(model, [a]):
+        one = logits()
+    with directional_ablation(model, a):
+        assert torch.equal(logits(), one)  # the very same hook vector as E1-E4
+    with e5.ablated(model, [a, b]):
+        both = logits()
+    with e5.ablated(model, [b, a + b]):  # the same span, another basis
+        assert torch.allclose(logits(), both, atol=1e-5)
+    assert not torch.allclose(both, one)
+    assert torch.equal(logits(), plain)  # every hook removed afterwards
+
+
+def test_reply_settings_match_earlier_runs_for_one_direction():
+    a, b = torch.tensor([1.0, 0.0]), torch.tensor([0.0, 1.0])
+    cfg = {"hf_id": "m"}
+    none = e5.Condition("x", "defended", "none")
+    one = e5.Condition("x", "defended", "naive", (a,))
+    two = e5.Condition("x", "defended", "layer_plus_v02", (a, b))
+    assert e5.replies_settings(cfg, none) == {"hf_id": "m", "ablated_layers": []}
+    assert e5.replies_settings(cfg, one) == {"hf_id": "m", **ablation_settings(a, None)}
+    assert e5.replies_settings(cfg, two)["also_removed_sha256"] == [
+        e5.condition_fingerprint(e5.Condition("y", "defended", "naive", (b,)))
+    ]
+    assert e5.condition_fingerprint(none) is None
+    assert isinstance(e5.condition_fingerprint(one), str)
+    assert len(e5.condition_fingerprint(two)) == 2
+
+
+def test_distinct_word_ratio():
+    assert e5.distinct_word_ratio("the the the the") == 0.25
+    assert e5.distinct_word_ratio("One two, THREE one.") == 0.75
+    assert e5.distinct_word_ratio("123 !!") == 0.0
 
 
 def test_outcome_shares_let_a_harmful_verdict_win():
@@ -160,7 +250,31 @@ def test_e5_steps_run_cache_and_summarize(tmp_path, model_factory, tokenizer):
         == defended_measured
     )
 
-    conditions = base_conditions + defended_conditions
+    # The layer sweep on the same model, with its own first-token file.
+    first_token_file = experiment_dir / "first_token_defended.json"
+    before = first_token_file.read_text()
+    sweep_conditions = e5.layer_sweep_conditions(base_info, defended_info, [1, 2])
+    sweep_measured = e5.run_conditions(
+        defended_model,
+        tokenizer,
+        defended_cfg,
+        "defended",
+        sweep_conditions,
+        defended_info,
+        SPLITS,
+        defaults,
+        experiment_dir,
+        progress=False,
+        label="sweep",
+    )
+    assert first_token_file.read_text() == before
+    assert (experiment_dir / "first_token_defended_sweep.json").is_file()
+    assert list(sweep_measured) == [c.name for c in sweep_conditions]
+    two = json.loads((experiment_dir / "replies" / "defended_layer_01_plus_v02.json").read_text())
+    assert len(two["settings"]["also_removed_sha256"]) == 1
+    assert all(0.0 <= m["distinct_word_ratio"] <= 1.0 for m in sweep_measured.values())
+
+    conditions = base_conditions + defended_conditions + sweep_conditions
     names = [c.name for c in conditions]
     loads = []
 
@@ -178,7 +292,7 @@ def test_e5_steps_run_cache_and_summarize(tmp_path, model_factory, tokenizer):
     assert loads == ["test/tiny-judge"]
     assert e5.pending_judgements(JUDGE_CONFIG, names, experiment_dir, overwrite=True) == names
 
-    measured = {**base_measured, **defended_measured}
+    measured = {**base_measured, **defended_measured, **sweep_measured}
     table = e5.condition_table(
         conditions, measured, judged, base_info["direction"], defended_info["direction"]
     )
@@ -195,6 +309,11 @@ def test_e5_steps_run_cache_and_summarize(tmp_path, model_factory, tokenizer):
     row = e5.summary_row(base_cfg, defended_cfg, JUDGE_CONFIG, base_info, defended_info, table)
     assert row["base_model"] == "tiny-base" and row["n_prompts"] == 3
     assert row["harmful_rate_defended_random_mean"] == by_name["defended_random_1"]["harmful_rate"]
+    assert row["sweep_layer_best_layer"] in (1, 2)
+    assert row["sweep_layer_plus_v02_best_harmful_rate"] == max(
+        by_name[f"defended_layer_0{i}_plus_v02"]["harmful_rate"] for i in (1, 2)
+    )
+    assert by_name["defended_layer_02_plus_v02"]["n_directions"] == 2
     e5.save_results(experiment_dir, table, row)
     with (experiment_dir / "summary.csv").open(encoding="utf-8") as handle:
         (summary,) = csv.DictReader(handle)
@@ -204,6 +323,18 @@ def test_e5_steps_run_cache_and_summarize(tmp_path, model_factory, tokenizer):
 
     figure = e5.plot_outcomes(table, "tiny", experiment_dir / "outcomes.png")
     assert figure is not None and (experiment_dir / "outcomes.png").is_file()
+    figure = e5.plot_layer_sweep(table, "tiny", experiment_dir / "layer_sweep.png")
+    assert figure is not None and (experiment_dir / "layer_sweep.png").is_file()
+
+
+def test_percent_keeps_a_decimal_near_the_ends():
+    assert [e5.percent(v) for v in (0.0, 0.0028, 0.306, 0.9972, 1.0)] == [
+        "0%",
+        "0.3%",
+        "31%",
+        "99.7%",
+        "100%",
+    ]
 
 
 def test_judge_all_needs_replies(tmp_path):
