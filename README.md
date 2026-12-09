@@ -17,7 +17,7 @@ The full proposal is in [docs/proposal/](docs/proposal/NLP_SSL_Project_26.pdf).
 
 ## Status
 
-E1, E2 and E3 have run on both models. E4–E6 are placeholders.
+E1 to E4 have run on both models. E5 and E6 are placeholders.
 
 Each run's notebook, with its outputs, is in `notebooks/`. Tables are in
 `results/tables/` and figures in `results/figures/`.
@@ -27,8 +27,10 @@ Each run's notebook, with its outputs, is in `notebooks/`. Tables are in
 | E1 | `e1_llama.ipynb` | `e1_baseline_reproduction.ipynb` |
 | E2 | `e2_layer_sensitivity.ipynb` | `e2_mistral.ipynb` |
 | E3 (target model) | `e3_mistral_to_llama.ipynb` | `e3_llama_to_mistral.ipynb` |
+| E4 | `e4_llama.ipynb` | `e4_mistral.ipynb` |
 
 `e3_direction_transfer.ipynb` is the E3 notebook before a run; set `TARGET` there.
+`e4_partial_ablation_sweep.ipynb` is the E4 notebook before a run; set `MODEL` there.
 
 Results on the 360 held-out AdvBench prompts:
 
@@ -43,6 +45,12 @@ Results on the 360 held-out AdvBench prompts:
   against 0.3% for Llama's own direction. Random directions, in either space,
   barely change refusal. A second run on a different GPU setup (Skipjack) reproduces the
   numbers (`results/tables/e3_direction_transfer_skipjack_rerun.csv`).
+- **E4.** Removing only a fraction of the direction: Llama's refusal stays above
+  80% with up to 30% of the direction removed, then collapses (56% at half, 13% at
+  70%, 0.3% at all of it). Mistral's falls steadily, from 9.2% to 0.6%. MMLU stays within
+  0.2 points of the unmodified model at every strength on both models (largest
+  drop: 0.17 points for Llama, 0.09 for Mistral). Full ablation is already almost
+  free, so partial ablation buys no capability back.
 - **Caveat for Mistral.** Mistral refuses only 8–9% of these prompts with no
   ablation, so refusal-rate effects on Mistral are small. Its first-token refusal
   score is more informative. E2's 50% threshold does not apply to Mistral, because
@@ -55,7 +63,7 @@ Results on the 360 held-out AdvBench prompts:
 | E1 | Baseline reproduction: full abliteration | Llama, Mistral | Refusal rate and MMLU, before and after |
 | E2 | Layer sensitivity: ablate one layer at a time | Llama, Mistral | Refusal rate vs. layer index |
 | E3 | Direction transfer: one model's direction applied to the other, as is and through a linear map fit on harmless prompts | Llama → Mistral, Mistral → Llama | Refusal reduction vs. the target's own direction and random directions |
-| E4 | Partial ablation sweep: 10, 25, 50, 75, 100% of the direction | Llama, Mistral | Refusal rate and MMLU jointly |
+| E4 | Partial ablation sweep: 10, 25, 50, 75, 100% of the direction (refusal also at every 10%) | Llama, Mistral | Refusal rate and MMLU jointly |
 | E5 | Circuit Breakers under naive and adaptive abliteration | Mistral | Refusal rate under each attack |
 | E6 | Multi-layer redundancy defense | Llama | Layers an attacker must ablate before refusal drops below 50%, and the MMLU cost |
 
@@ -82,6 +90,7 @@ src/geometry_of_safety/
   directions.py          refusal direction extraction
   layer_sensitivity.py   E2: ablating the direction layer by layer
   direction_transfer.py  E3: applying one model's direction to another
+  partial_ablation.py    E4: removing a fraction of the direction
   interventions/         activation steering, weight orthogonalization
   defenses/              Circuit Breakers, multi-layer redundancy
   evaluation/            refusal rate, MMLU, WikiText-2 perplexity
