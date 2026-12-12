@@ -13,7 +13,9 @@ signal, whether the direction transfers across model families, whether the
 Circuit Breakers defense survives an adaptive white-box attack, and whether
 spreading refusal across all layers buys robustness, and at what capability cost.
 
-The full proposal is in [docs/proposal/](docs/proposal/NLP_SSL_Project_26.pdf).
+The full proposal is in [docs/proposal/](docs/proposal/NLP_SSL_Project_26.pdf), and the
+final slides, with the results of E1 to E6 and how each hypothesis held up, are in
+[docs/presentation/](docs/presentation/Geometry_of_Safety_Research_Slides_v2.pptx).
 
 ## Status
 
@@ -124,6 +126,7 @@ configs/
   experiments/           one file per experiment, E1 to E6
 data/                    downloaded datasets (git-ignored), see data/README.md
 docs/proposal/           project proposal: LaTeX source and submitted PDF
+docs/presentation/       slides; Geometry_of_Safety_Research_Slides_v2.pptx is the final deck
 notebooks/               Colab notebooks, one per experiment
 results/                 final figures and tables, small enough to commit
 scripts/                 one entry point per experiment, and sync_to_drive.py for Colab
