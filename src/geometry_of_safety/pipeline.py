@@ -125,9 +125,13 @@ def load_mmlu_items(defaults: dict[str, Any], limit_per_subject: int | None) -> 
 
 
 def direction_settings(model_config: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
-    """Everything a saved refusal direction depends on."""
+    """Everything a saved refusal direction depends on.
+
+    A model fine-tuned in an experiment (E6) carries ``adapter_sha256`` in its config:
+    the weights it was merged with are part of the model.
+    """
     options = defaults["direction"]
-    return {
+    settings = {
         "hf_id": model_config["hf_id"],
         "seed": defaults["seed"],
         "n_train": defaults["data"]["n_train"],
@@ -136,6 +140,9 @@ def direction_settings(model_config: dict[str, Any], defaults: dict[str, Any]) -
         "max_layer_fraction": options["max_layer_fraction"],
         "kl_threshold": options["kl_threshold"],
     }
+    if "adapter_sha256" in model_config:
+        settings["adapter_sha256"] = model_config["adapter_sha256"]
+    return settings
 
 
 def direction_path(model_config: dict[str, Any], output_root: Path = DEFAULT_OUTPUT_ROOT) -> Path:

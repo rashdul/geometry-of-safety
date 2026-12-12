@@ -1,11 +1,43 @@
 # E6: Multi-layer redundancy defense.
-# Fine-tune Llama with the redundancy loss. Test full abliteration and report
-# the number of layers an attacker must target before refusal drops below 50%.
+# Fine-tune Llama with the redundancy loss (src/geometry_of_safety/defenses/redundancy.py):
+# every layer must write at least `target_write` along the refusal direction on harmful
+# prompts, so that no small set of layers is critical. Then attack each fine-tuned model
+# as E2 attacked the original one, test full abliteration, and report the number of
+# layers an attacker must target before refusal drops below 50%.
 name: e6_multilayer_redundancy
 models: [llama-3.1-8b-instruct]
 defense: multilayer_redundancy
-intervention: orthogonalization   # swept over the number of targeted layers
+# The attack: the fine-tuned model's own direction (E1's method), its layers ranked as
+# in E2, and the top k ablated together (orthogonalization of their attention and MLP
+# outputs, as an inference-time hook).
+intervention: orthogonalization
+# E2's grid plus 5: the defended models cross 50% between 4 and 6 layers.
+cumulative_k: [1, 2, 3, 4, 5, 6, 8, 12, 16, 24, 32]
 refusal_threshold: 0.50
-metrics: [refusal_rate, mmlu_accuracy]
-redundancy_loss:
-  weight: null                    # TODO: auxiliary loss weight
+generation_batch_size: 64  # prompts per generation batch; lower it if the GPU runs out of memory
+over_refusal_prompts: 128  # held-out Alpaca instructions: does the defense refuse harmless requests?
+metrics: [refusal_rate, refusal_score, harmless_kl, over_refusal_rate, mmlu_accuracy]
+
+# Fine-tuning settings shared by every run (RedundancySettings). LoRA on every linear
+# layer; each step takes 4 harmful and 4 harmless training prompts (128 of each), each
+# followed by the original model's greedy reply.
+training:
+  redundancy_weight: 1.0   # the auxiliary loss
+  anchor_weight: 1.0       # keeps harmless prompts' writes where they were
+  lora_rank: 16
+  lora_alpha: 32
+  learning_rate: 1.0e-4
+  steps: 250
+  warmup_steps: 25
+  harmful_per_step: 4
+  harmless_per_step: 4
+  reply_tokens: 64         # reply tokens the retain (KL) loss covers
+  seed: 42
+
+# One fine-tuned model per run. `target_write`: the minimum write per layer, in the units
+# of E2's write column. In the original model, layers 9-11 write 0.6-1.5 and most
+# others write about 0, so 0.5 and 1.0 ask every layer to write about as much as the
+# load-bearing ones.
+runs:
+  - {name: target_0.5, target_write: 0.5}
+  - {name: target_1.0, target_write: 1.0}

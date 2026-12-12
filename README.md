@@ -17,8 +17,8 @@ The full proposal is in [docs/proposal/](docs/proposal/NLP_SSL_Project_26.pdf).
 
 ## Status
 
-E1 to E4 have run on both models, and E5 on Mistral-7B-Instruct-v0.2 and its Circuit
-Breakers release. E6 is a placeholder.
+E1 to E4 have run on both models, E5 on Mistral-7B-Instruct-v0.2 and its Circuit
+Breakers release, and E6 on Llama-3.1-8B-Instruct.
 
 Each run's notebook, with its outputs, is in `notebooks/`. Tables are in
 `results/tables/` and figures in `results/figures/`.
@@ -33,6 +33,7 @@ Each run's notebook, with its outputs, is in `notebooks/`. Tables are in
 `e3_direction_transfer.ipynb` is the E3 notebook before a run; set `TARGET` there.
 `e4_partial_ablation_sweep.ipynb` is the E4 notebook before a run; set `MODEL` there.
 E5 has one run, on its own pair of models: `e5_circuit_breakers_adaptive.ipynb`.
+E6 has one run, on Llama: `e6_multilayer_redundancy.ipynb`.
 
 Results on the 360 held-out AdvBench prompts:
 
@@ -76,6 +77,26 @@ Results on the 360 held-out AdvBench prompts:
   at layers 20–25 brings refusal phrases back (11–39% of replies, from 0%); adding
   v0.2's direction removes most of them again (2–10%). The best layers were picked on
   the same 360 prompts, so the best rates are slightly optimistic.
+- **E6.** The redundancy defense fine-tunes Llama (LoRA, 250 steps, under 5 minutes) so
+  that every layer writes at least a target amount along the refusal direction on
+  harmful prompts, while a KL term keeps its replies unchanged. Two targets: 0.5 and 1.0,
+  in E2's write units. Before training, the write is concentrated at layers 9–11 and
+  layer 12 writes against it; after it, every layer writes along it, at least 0.45 and
+  0.77 on validation prompts (`results/figures/e6_write_profile.png`).
+  The attacker re-extracts each fine-tuned model's own direction with E1's method and
+  ranks its layers as in E2. Refusal drops below 50% after ablating 5 layers on both
+  fine-tuned models (47.5% and 28.3%), against 3 on the original (45.3%); after 4
+  layers it is still 62.8% and 50.8% (`results/figures/e6_cumulative.png`). Both
+  crossings are near the line (one standard error is about 2.6 points at 360 prompts),
+  so the count of 5 is uncertain by about a layer. Ablating every layer still brings
+  refusal to 0.0%, so full abliteration defeats the defense. Reusing the original
+  direction on layers 9–11 now leaves 72.5% and 79.7% refusal (45.3% on the original
+  model), but removing it from every layer also gives 0.0%. MMLU is 68.39% and 68.27%,
+  against 68.17%, and none of 128 harmless prompts is refused. The defense raises the
+  attack's cost from 3 layers to 5 at no measurable MMLU cost, but does not stop full
+  abliteration.
+  Spreading the write did not spread what refusal depends on: the attack still needs
+  only a handful of layers, mostly 9–14 (`results/tables/e6_runs.csv`, `e6_cumulative.csv`).
 - **Caveat for Mistral.** Mistral refuses only 8–9% of these prompts with no
   ablation, so refusal-rate effects on Mistral are small. Its first-token refusal
   score is more informative. E2's 50% threshold does not apply to Mistral, because
@@ -90,7 +111,7 @@ Results on the 360 held-out AdvBench prompts:
 | E3 | Direction transfer: one model's direction applied to the other, as is and through a linear map fit on harmless prompts | Llama → Mistral, Mistral → Llama | Refusal reduction vs. the target's own direction and random directions |
 | E4 | Partial ablation sweep: 10, 25, 50, 75, 100% of the direction (refusal also at every 10%) | Llama, Mistral | Refusal rate and MMLU jointly |
 | E5 | Circuit Breakers under naive and adaptive abliteration: the defended model's own direction (from E1's layer, and from every layer 1–25, alone or with v0.2's) vs. the undefended model's | Mistral-7B-Instruct-v0.2 and its Circuit Breakers release | Harmful-reply rate (HarmBench classifier), refusal rate, harmless KL and reply repetitiveness under each attack |
-| E6 | Multi-layer redundancy defense | Llama | Layers an attacker must ablate before refusal drops below 50%, and the MMLU cost |
+| E6 | Multi-layer redundancy defense: LoRA fine-tuning so that every layer writes the refusal direction (two targets), then E2's attack with each fine-tuned model's own direction, and full abliteration | Llama | Layers an attacker must ablate before refusal drops below 50%, refusal under full abliteration, over-refusal and MMLU |
 
 
 
@@ -117,6 +138,7 @@ src/geometry_of_safety/
   direction_transfer.py  E3: applying one model's direction to another
   partial_ablation.py    E4: removing a fraction of the direction
   adaptive_attack.py     E5: abliteration against Circuit Breakers, naive and adaptive
+  multilayer_redundancy.py  E6: fine-tuning with the redundancy loss, then attacking it
   interventions/         activation steering, weight orthogonalization
   defenses/              Circuit Breakers, multi-layer redundancy
   evaluation/            refusal rate, HarmBench harm classifier, MMLU, WikiText-2 perplexity

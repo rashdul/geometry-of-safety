@@ -194,8 +194,13 @@ def layer_scores(
     defaults: dict[str, Any],
     model_dir: Path,
     overwrite: bool = False,
+    extra_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """``score_layers`` for the E1 direction, cached as layer_scores.json (and .csv)."""
+    """``score_layers`` for the E1 direction, cached as layer_scores.json (and .csv).
+
+    ``extra_settings`` describe anything else the result depends on (E6: the adapter
+    merged into the weights), so that a change invalidates the cache.
+    """
     direction = direction_info["direction"]
     token_ids = [int(token) for token in direction_info["refusal_token_ids"]]
     settings = {
@@ -203,6 +208,7 @@ def layer_scores(
         "refusal_token_ids": token_ids,
         "harmful_val_sha256": fingerprint(splits.harmful_val),
         "harmless_val_sha256": fingerprint(splits.harmless_val),
+        **(extra_settings or {}),
     }
     path = Path(model_dir) / "layer_scores.json"
     cached = read_cached(path, settings, overwrite)
@@ -246,15 +252,17 @@ def refusal_with_ablation(
     progress: bool = True,
     reuse: Sequence[Path] = (),
     strength: float = 1.0,
+    extra_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Refusal rate on ``instructions`` with ``direction`` ablated from ``layers``.
 
     ``layers=None`` ablates everywhere, embedding included (E1's abliteration as a
     hook); ``layers=[]`` ablates nothing (the unmodified model). ``strength`` is the
     fraction of the direction removed (E4). ``reuse``: see ``pipeline.refusal_eval``.
+    ``extra_settings``: see ``layer_scores``.
     """
     layers = None if layers is None else list(layers)
-    extra = ablation_settings(direction, layers, strength)
+    extra = {**ablation_settings(direction, layers, strength), **(extra_settings or {})}
     with directional_ablation(model, direction, layers, strength):
         return refusal_eval(
             model,
@@ -308,8 +316,12 @@ def cumulative_sweep(
     defaults: dict[str, Any],
     model_dir: Path,
     overwrite: bool = False,
+    extra_settings: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Refusal rate with the top-k ranked layers ablated together, for each k."""
+    """Refusal rate with the top-k ranked layers ablated together, for each k.
+
+    ``extra_settings``: see ``layer_scores``.
+    """
     direction = direction_info["direction"]
     token_ids = [int(token) for token in direction_info["refusal_token_ids"]]
     batch_size = defaults["direction"]["batch_size"]
@@ -330,6 +342,7 @@ def cumulative_sweep(
             Path(model_dir) / "cumulative" / f"top_{k:02d}.json",
             overwrite,
             progress=False,
+            extra_settings=extra_settings,
         )
         val = ablated_first_token_scores(
             model, tokenizer, direction, layers, splits, token_ids, harmless_base, batch_size
