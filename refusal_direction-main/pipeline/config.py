@@ -9,10 +9,10 @@ class Config:
     model_path: str
 
     # ── Dataset ──────────────────────────────────────────────────────────────
-    n_train: int = 200          # examples used to compute mean-diff directions
-    n_val: int = 50             # examples used for AUROC, KL, bypass, steering
-    batch_size: int = 8         # forward-pass batch size (reduce to 4 if OOM)
-    n_positions: int = 1        # token positions back from end-of-instruction
+    n_train: int = 140         # examples used to compute mean-diff directions
+    n_val: int = 36             # examples used for AUROC, KL, bypass, steering
+    batch_size: int = 8        # forward-pass batch size (reduce to 2 if OOM on KL)
+    n_positions: int = 15       # token positions back from end-of-instruction
 
     # ── Candidate filters ────────────────────────────────────────────────────
     auroc_min: float = 0.95     # minimum AUROC on val to keep a candidate
