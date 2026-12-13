@@ -42,6 +42,8 @@ def parse_args():
                    help="Number of harmless_val prompts to steer")
     p.add_argument("--layer_min", type=int, default=5)
     p.add_argument("--layer_max", type=int, default=31)
+    p.add_argument("--alpha",     type=float, default=3.0,
+                   help="Scale factor applied to the candidate direction")
     return p.parse_args()
 
 
@@ -113,7 +115,8 @@ def main():
 
     # ── Build hooks using the same pipeline functions ─────────────────────
     layers_to_hook = list(range(args.layer_min, min(args.layer_max + 1, n_layers)))
-    direction = mean_diffs[p, l_cand].float().to(model_base.model.device)
+    direction = (args.alpha * mean_diffs[p, l_cand].float()).to(model_base.model.device)
+    print(f"Steering alpha={args.alpha}  direction_norm={direction.norm().item():.4f}\n")
 
     target_proj = None
     if args.method == "adaptive":

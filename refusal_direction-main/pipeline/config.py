@@ -28,7 +28,7 @@ class Config:
 
     # ── Generation ───────────────────────────────────────────────────────────
     max_new_tokens: int = 512
-    steering_alpha: float = 15.0    # only used if steering_method="fixed" (legacy)
+    steering_alpha: float = 5.0     # scale factor applied to candidate direction
     steering_method: str = "adaptive"  # "mean_diff" or "adaptive" (no manual alpha needed)
 
     # ── Run ──────────────────────────────────────────────────────────────────
