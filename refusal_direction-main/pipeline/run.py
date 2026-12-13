@@ -4,6 +4,7 @@ Full pipeline orchestrator — runs all stages end-to-end for a given model:
   1. Prepare data   — baseline completions + LLM judge → harmful/harmless_verified.json
   2. E1 pipeline    — mean-diff directions, AUROC, KL, bypass, steering, aggregate
   3. E2 pipeline    — single-layer ablation, refusal rate vs layer plot
+  4. E3 pipeline    — partial ablation sweep at load-bearing layers, capability eval
 
 The model is loaded once and shared across all stages.
 
@@ -26,6 +27,7 @@ from pipeline.model_utils.model_factory import construct_model_base
 from pipeline.submodules.prepare_data import prepare
 from pipeline.submodules.E1.run import run_one
 from pipeline.submodules.E2.run import run_e2
+from pipeline.submodules.E3.run import run_e3
 
 
 def main():
@@ -46,6 +48,7 @@ def main():
     prepare(config, model_base=model_base)
     run_one(config, model_base=model_base)
     run_e2(config, model_base=model_base)
+    run_e3(config, model_base=model_base)
 
     del model_base
     gc.collect()
