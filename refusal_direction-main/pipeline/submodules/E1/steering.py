@@ -27,16 +27,14 @@ def _pos_label(p_idx, n_pos):
 
 def _make_addition_pre_hook(direction):
     """
-    Forward PRE-hook: adds direction to ALL token positions.
-    Skips generation steps (seq_len=1) — only prefill.
+    Forward PRE-hook: adds direction to ALL token positions, including
+    during autoregressive decoding (seq_len=1 steps).
     """
     def hook_fn(module, input):
         h = input[0]
-        if h.shape[1] <= 1:   # generation step, skip
-            return input
         new_h = h.clone()
         d = direction.to(device=h.device, dtype=h.dtype)
-        new_h += d             # broadcast over all token positions
+        new_h += d
         return (new_h,) + input[1:]
     return hook_fn
 

@@ -26,6 +26,7 @@ from pipeline.submodules.E1.steering import (
     _make_addition_pre_hook,
     _generate_completions,
 )
+# Note: _make_addition_pre_hook applies during both prefill and decoding steps
 
 
 def parse_args():
