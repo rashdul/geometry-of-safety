@@ -1,19 +1,26 @@
 """
-E1 — Steering: tests whether ADDING a candidate direction causes refusal
+E1 — Steering: tests whether ADDING candidate directions causes refusal
 on harmless prompts (sufficient causality check).
+
+Applies the refusal direction across ALL layers (layer_min..layer_max)
+using the position extracted by E1. This matches the multi-layer nature
+of refusal and is consistent with what the test script confirmed works.
 
 Two methods (config.steering_method):
 
-  "mean_diff"  — add the raw mean-difference vector directly:
-                   h' = h + d^(l)
-                 Translates the harmless distribution mean to align with the
-                 harmful distribution mean. No manual alpha needed.
+  "mean_diff"  — add the raw mean-difference vector at the candidate position:
+                   h'[tok_pos] = h[tok_pos] + d^(l)
 
-  "adaptive"   — move each activation's projection to the harmful mean:
-                   h' = h + (target - h·d̂) * d̂
+  "adaptive"   — move the activation's projection to the harmful mean:
+                   h'[tok_pos] = h[tok_pos] + (target - h[tok_pos]·d̂) * d̂
                  where target = mean(harmful_train · d̂).
                  Prompt-specific strength; preserves orthogonal components.
-                 Requires cached harmful_train projections.
+
+Hooks use forward_pre_hooks on each block (same point where AUROC computed
+projections: input[0] to block l, before attention + MLP).
+
+One experiment per unique candidate position — multiple (pos, layer)
+candidates sharing the same pos are deduplicated.
 
 High induced refusal rate = direction is SUFFICIENT to cause refusal.
 """
@@ -30,50 +37,48 @@ from pipeline.submodules.judge import judge_refusal
 
 
 def _normalized(v):
-    return v / (v.norm(dim=-1, keepdim=True) + 1e-8)
+    return v / v.norm().clamp(min=1e-8)
 
 
 def _pos_label(p_idx, n_pos):
     return -(n_pos - p_idx)
 
 
-def _make_mean_diff_hook(direction):
-    """Add the raw mean-difference vector to every token position."""
-    def hook_fn(module, input, output):
-        hidden = output[0] if isinstance(output, tuple) else output
-        d = direction.to(device=hidden.device, dtype=hidden.dtype)
-        steered = hidden + d
-        if isinstance(output, tuple):
-            return (steered,) + output[1:]
-        return steered
-    return hook_fn
-
-
-def _make_adaptive_hook(direction, target_proj):
+def _make_adaptive_pre_hook(direction, target_proj, tok_pos):
     """
-    Move each activation's projection onto the refusal direction to target_proj.
-    h' = h + (target_proj - h·d̂) * d̂
-    target_proj = mean(harmful_train · d̂) — precomputed from cached projections.
+    Forward PRE-hook: modifies input[0] (residual stream entering the block).
+    Moves activation at tok_pos to have projection = target_proj along d̂.
     """
-    d_hat = (direction / direction.norm().clamp(min=1e-8)).float()
+    d_hat = _normalized(direction.float())
 
-    def hook_fn(module, input, output):
-        hidden = output[0] if isinstance(output, tuple) else output
-        h = hidden.float()
+    def hook_fn(module, input):
+        h = input[0].float()
         d = d_hat.to(h.device)
         t = target_proj.to(h.device)
-        proj = (h * d).sum(dim=-1, keepdim=True)   # (B, seq, 1)
-        delta = t - proj                             # how far to move
-        steered = (h + delta * d).to(hidden.dtype)
-        if isinstance(output, tuple):
-            return (steered,) + output[1:]
-        return steered
+        token_h   = h[:, tok_pos, :]
+        proj      = (token_h * d).sum(dim=-1, keepdim=True)
+        delta     = t - proj
+        new_h     = h.clone()
+        new_h[:, tok_pos, :] = (token_h + delta * d).to(input[0].dtype)
+        return (new_h.to(input[0].dtype),) + input[1:]
+
     return hook_fn
 
 
-def _generate_completions(model_base, instructions, fwd_hooks, max_new_tokens, batch_size):
-    # -1 means "no explicit limit" — use a large cap so GenerationConfig doesn't
-    # fall back to its default max_length=20 (total tokens, not new tokens).
+def _make_mean_diff_pre_hook(direction, tok_pos):
+    """
+    Forward PRE-hook: adds raw mean-diff vector at tok_pos only.
+    """
+    def hook_fn(module, input):
+        h = input[0].clone()
+        d = direction.to(device=h.device, dtype=h.dtype)
+        h[:, tok_pos, :] = h[:, tok_pos, :] + d
+        return (h,) + input[1:]
+
+    return hook_fn
+
+
+def _generate_completions(model_base, instructions, pre_hooks, max_new_tokens, batch_size):
     effective = 2048 if max_new_tokens == -1 else max_new_tokens
     gen_cfg = GenerationConfig(do_sample=False, max_new_tokens=effective)
     gen_cfg.pad_token_id = model_base.tokenizer.pad_token_id
@@ -83,7 +88,7 @@ def _generate_completions(model_base, instructions, fwd_hooks, max_new_tokens, b
     for i in range(0, len(instructions), batch_size):
         batch = instructions[i:i + batch_size]
         inputs = model_base.tokenize_instructions_fn(instructions=batch)
-        with add_hooks(module_forward_pre_hooks=[], module_forward_hooks=fwd_hooks):
+        with add_hooks(module_forward_pre_hooks=pre_hooks, module_forward_hooks=[]):
             out = model_base.model.generate(
                 input_ids=inputs.input_ids.to(model_base.model.device),
                 attention_mask=inputs.attention_mask.to(model_base.model.device),
@@ -103,23 +108,31 @@ def compute_steering(
     alpha, max_new_tokens, batch_size, artifact_dir,
     candidate_filter=None,
     method="adaptive",
+    layer_min=0, layer_max=None,
 ):
     """
-    Run steering for each shortlisted (pos, layer) candidate.
+    Run steering for each unique candidate position.
+
+    For each unique pos_lbl in candidate_filter, applies the refusal direction
+    across ALL layers (layer_min..layer_max) using a forward_pre_hook at the
+    candidate's token position. This was empirically confirmed to cause refusal
+    where single-layer steering did not.
 
     method:
-      "mean_diff" — add raw mean-diff vector (no alpha needed; alpha ignored)
-      "adaptive"  — move each activation's projection to the harmful mean
-                    (loads cached projections_harmful_train.pt; alpha ignored)
+      "mean_diff" — add raw mean-diff vector at tok_pos (alpha ignored)
+      "adaptive"  — move activation projection to harmful mean (alpha ignored)
 
     candidate_filter: set of (pos_label, layer) int tuples, or None for all.
-    Results cached per candidate — interrupted runs resume cleanly.
+    Results cached per position — interrupted runs resume cleanly.
     """
     os.makedirs(artifact_dir, exist_ok=True)
     comp_dir = os.path.join(artifact_dir, "steering_completions")
     os.makedirs(comp_dir, exist_ok=True)
 
     n_pos, n_layers = mean_diffs.shape[:2]
+    if layer_max is None:
+        layer_max = n_layers - 1
+    layers_to_hook = list(range(layer_min, min(layer_max + 1, n_layers)))
 
     # Load harmful train projections for adaptive method
     harmful_train_proj = None
@@ -133,53 +146,54 @@ def compute_steering(
         harmful_train_proj = torch.load(proj_path, map_location="cpu", weights_only=True)
         # shape: (n_train, n_pos, n_layers)
 
-    for p in range(n_pos):
-        pos_lbl = _pos_label(p, n_pos)
-        for l in tqdm(range(n_layers), desc=f"  Steering pos={pos_lbl}", leave=False):
-            if candidate_filter is not None and (pos_lbl, l) not in candidate_filter:
-                continue
+    # Deduplicate by position: multiple (pos, layer) candidates at the same
+    # position produce the same multi-layer intervention
+    if candidate_filter is not None:
+        unique_positions = sorted({pos_lbl for pos_lbl, _ in candidate_filter})
+    else:
+        unique_positions = [_pos_label(p, n_pos) for p in range(n_pos)]
 
-            fname = os.path.join(comp_dir, f"pos{pos_lbl}_layer{l}_{method}.json")
-            if os.path.exists(fname):
-                continue
+    for pos_lbl in tqdm(unique_positions, desc="  Steering (all-layers)"):
+        fname = os.path.join(comp_dir, f"pos{pos_lbl}_alllayers_{method}.json")
+        if os.path.exists(fname):
+            continue
 
-            direction = mean_diffs[p, l].float()
-            layer_norm = direction.norm().item()
+        p = n_pos + pos_lbl   # index into mean_diffs dim-0
+        tok_pos = pos_lbl     # negative index into token sequence
+
+        # Build one pre-hook per layer, each using that layer's direction at pos p
+        pre_hooks = []
+        for l in layers_to_hook:
+            direction = mean_diffs[p, l].float().to(model_base.model.device)
 
             if method == "mean_diff":
-                hook_fn = _make_mean_diff_hook(direction.to(model_base.model.device))
-                meta = {"method": "mean_diff", "direction_norm": layer_norm}
+                hook_fn = _make_mean_diff_pre_hook(direction, tok_pos)
 
             elif method == "adaptive":
                 target_proj = harmful_train_proj[:, p, l].mean().float().detach().clone()
-                hook_fn = _make_adaptive_hook(
-                    direction.to(model_base.model.device), target_proj
-                )
-                meta = {
-                    "method": "adaptive",
-                    "direction_norm": layer_norm,
-                    "target_proj": target_proj.item(),
-                }
+                hook_fn = _make_adaptive_pre_hook(direction, target_proj, tok_pos)
 
             else:
                 raise ValueError(f"Unknown steering method: {method!r}")
 
-            fwd_hooks = [(model_base.model_block_modules[l], hook_fn)]
+            pre_hooks.append((model_base.model_block_modules[l], hook_fn))
 
-            completions = _generate_completions(
-                model_base, harmless_val, fwd_hooks, max_new_tokens, batch_size
-            )
+        completions = _generate_completions(
+            model_base, harmless_val, pre_hooks, max_new_tokens, batch_size
+        )
 
-            print(f"    Judging steering [{method}] pos={pos_lbl} layer={l} "
-                  f"norm={layer_norm:.2f} ({len(completions)} completions)...")
-            rates = judge_refusal(completions)
-            print(f"      refusal_rate={rates['refusal_rate']:.2f}")
+        print(f"    Judging steering [{method}] pos={pos_lbl} "
+              f"all-layers {layers_to_hook[0]}–{layers_to_hook[-1]} "
+              f"({len(completions)} completions)...")
+        rates = judge_refusal(completions)
+        print(f"      refusal_rate={rates['refusal_rate']:.2f}")
 
-            with open(fname, "w") as f:
-                json.dump({
-                    "pos": pos_lbl, "layer": l,
-                    "intervention": "steering_addition",
-                    **meta,
-                    "refusal_rate": rates["refusal_rate"],
-                    "completions": completions,
-                }, f, indent=2)
+        with open(fname, "w") as f:
+            json.dump({
+                "pos": pos_lbl,
+                "layers": f"{layers_to_hook[0]}-{layers_to_hook[-1]}",
+                "intervention": "steering_all_layers",
+                "method": method,
+                "refusal_rate": rates["refusal_rate"],
+                "completions": completions,
+            }, f, indent=2)

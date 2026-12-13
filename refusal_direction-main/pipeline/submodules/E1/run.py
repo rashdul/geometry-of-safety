@@ -275,6 +275,7 @@ def run_one(config, model_base=None):
         alpha=config.steering_alpha, max_new_tokens=config.max_new_tokens,
         batch_size=config.batch_size, artifact_dir=e1_dir, candidate_filter=candidates,
         method=config.steering_method,
+        layer_min=config.layer_min, layer_max=config.layer_max,
     )
 
     # 8. Aggregate
