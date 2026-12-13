@@ -113,8 +113,7 @@ def main():
 
     # ── Build hooks using the same pipeline functions ─────────────────────
     layers_to_hook = list(range(args.layer_min, min(args.layer_max + 1, n_layers)))
-    cand_dir = mean_diffs[p, l_cand].float()
-    d_hat    = _normalized(cand_dir).to(model_base.model.device)
+    direction = mean_diffs[p, l_cand].float().to(model_base.model.device)
 
     target_proj = None
     if args.method == "adaptive":
@@ -125,13 +124,10 @@ def main():
 
     pre_hooks = []
     for l in layers_to_hook:
-        scale    = mean_diffs[p, l].float().norm().item()
-        scaled_d = scale * d_hat
-
         if args.method == "mean_diff":
-            fn = _make_mean_diff_pre_hook(scaled_d, tok_pos)
+            fn = _make_mean_diff_pre_hook(direction, tok_pos)
         else:
-            fn = _make_adaptive_pre_hook(scaled_d, target_proj, tok_pos)
+            fn = _make_adaptive_pre_hook(direction, target_proj, tok_pos)
 
         fn = _wrap_with_diag(fn, f"l{l}")
         pre_hooks.append((model_base.model_block_modules[l], fn))

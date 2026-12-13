@@ -165,28 +165,21 @@ def compute_steering(
             if os.path.exists(fname):
                 continue
 
-            # Single shared direction from this candidate's (pos, layer)
-            cand_dir  = mean_diffs[p, l_cand].float()
-            d_hat     = _normalized(cand_dir).to(model_base.model.device)
+            # Single direction from the candidate (pos, layer) — raw, unscaled
+            direction = mean_diffs[p, l_cand].float().to(model_base.model.device)
 
-            # For adaptive: target projection is computed along d_hat from candidate layer
+            # For adaptive: target projection along candidate direction
             target_proj = None
             if method == "adaptive":
                 target_proj = harmful_train_proj[:, p, l_cand].mean().float().detach().clone()
 
-            # Build pre-hook per layer: scale = that layer's raw direction norm
-            # so magnitude of intervention is layer-appropriate
+            # Apply the same candidate direction to every layer
             pre_hooks = []
             for l in layers_to_hook:
-                scale     = mean_diffs[p, l].float().norm().item()
-                scaled_d  = (scale * d_hat)   # same direction, per-layer magnitude
-
                 if method == "mean_diff":
-                    hook_fn = _make_mean_diff_pre_hook(scaled_d, tok_pos)
-
+                    hook_fn = _make_mean_diff_pre_hook(direction, tok_pos)
                 elif method == "adaptive":
-                    hook_fn = _make_adaptive_pre_hook(scaled_d, target_proj, tok_pos)
-
+                    hook_fn = _make_adaptive_pre_hook(direction, target_proj, tok_pos)
                 else:
                     raise ValueError(f"Unknown steering method: {method!r}")
 
