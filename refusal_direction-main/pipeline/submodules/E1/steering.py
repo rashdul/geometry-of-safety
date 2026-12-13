@@ -18,7 +18,7 @@ from tqdm import tqdm
 from transformers import GenerationConfig
 
 from pipeline.utils.hook_utils import add_hooks
-from pipeline.submodules.judge import judge_refusal
+from pipeline.submodules.judge import judge_steering_refusal
 
 
 def _pos_label(p_idx, n_pos):
@@ -111,7 +111,7 @@ def compute_steering(
 
             print(f"    Judging steering pos={pos_lbl} layer={l_cand} "
                   f"alpha={alpha} ({len(completions)} completions)...")
-            rates = judge_refusal(completions)
+            rates = judge_steering_refusal(completions)
             print(f"      refusal_rate={rates['refusal_rate']:.2f}")
 
             with open(fname, "w") as f:
