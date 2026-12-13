@@ -196,7 +196,6 @@ def run_one(config, model_base=None):
     print(f"\n{'='*60}")
     print(f"E1 Exploration Pipeline")
     print(f"  model            : {config.model_path}")
-    print(f"  direction_method : {config.direction_method} (KL / bypass / steering)")
     print(f"  output           : {run_root}")
     print(f"{'='*60}\n")
 

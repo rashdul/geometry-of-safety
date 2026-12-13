@@ -151,8 +151,7 @@ def compute_steering(
                 meta = {"method": "mean_diff", "direction_norm": layer_norm}
 
             elif method == "adaptive":
-                target_proj = harmful_train_proj[:, p, l].mean()  # scalar
-                target_proj = torch.tensor(target_proj, dtype=torch.float32)
+                target_proj = harmful_train_proj[:, p, l].mean().float().detach().clone()
                 hook_fn = _make_adaptive_hook(
                     direction.to(model_base.model.device), target_proj
                 )
