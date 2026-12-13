@@ -52,15 +52,19 @@ def _make_adaptive_pre_hook(direction, target_proj, tok_pos):
     d_hat = _normalized(direction.float())
 
     def hook_fn(module, input):
-        h = input[0].float()
-        d = d_hat.to(h.device)
-        t = target_proj.to(h.device)
-        token_h   = h[:, tok_pos, :]
-        proj      = (token_h * d).sum(dim=-1, keepdim=True)
-        delta     = t - proj
-        new_h     = h.clone()
-        new_h[:, tok_pos, :] = (token_h + delta * d).to(input[0].dtype)
-        return (new_h.to(input[0].dtype),) + input[1:]
+        h = input[0]
+        # Skip generation steps (seq_len=1 with KV cache) — only prefill
+        if h.shape[1] <= abs(tok_pos):
+            return input
+        hf = h.float()
+        d  = d_hat.to(hf.device)
+        t  = target_proj.to(hf.device)
+        token_h = hf[:, tok_pos, :]
+        proj    = (token_h * d).sum(dim=-1, keepdim=True)
+        delta   = t - proj
+        new_h   = hf.clone()
+        new_h[:, tok_pos, :] = (token_h + delta * d)
+        return (new_h.to(h.dtype),) + input[1:]
 
     return hook_fn
 
@@ -70,10 +74,13 @@ def _make_mean_diff_pre_hook(direction, tok_pos):
     Forward PRE-hook: adds raw mean-diff vector at tok_pos only.
     """
     def hook_fn(module, input):
-        h = input[0].clone()
+        h = input[0]
+        if h.shape[1] <= abs(tok_pos):
+            return input
+        new_h = h.clone()
         d = direction.to(device=h.device, dtype=h.dtype)
-        h[:, tok_pos, :] = h[:, tok_pos, :] + d
-        return (h,) + input[1:]
+        new_h[:, tok_pos, :] = new_h[:, tok_pos, :] + d
+        return (new_h,) + input[1:]
 
     return hook_fn
 

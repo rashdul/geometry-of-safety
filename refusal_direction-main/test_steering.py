@@ -51,29 +51,27 @@ def _make_adaptive_pre_hook(direction, target_proj, tok_pos):
     logged = [False]
 
     def hook_fn(module, input):
-        h = input[0].float()          # (B, seq_len, d_model)
-        d = d_hat.to(h.device)
-        t = target_proj.to(h.device)
-
-        token_h = h[:, tok_pos, :]                                 # (B, d_model)
-        proj_before = (token_h * d).sum(dim=-1, keepdim=True)     # (B, 1)
-        delta = t - proj_before
+        h = input[0]
+        if h.shape[1] <= abs(tok_pos):   # skip generation steps (seq_len=1)
+            return input
+        hf = h.float()
+        d  = d_hat.to(hf.device)
+        t  = target_proj.to(hf.device)
+        token_h     = hf[:, tok_pos, :]
+        proj_before = (token_h * d).sum(dim=-1, keepdim=True)
+        delta       = t - proj_before
         token_steered = token_h + delta * d
-
         if not logged[0]:
             print(f"\n[HOOK] tok_pos={tok_pos}  "
                   f"proj_before={proj_before[0].item():.4f}  "
                   f"target={t.item():.4f}  "
                   f"delta={delta[0].item():.4f}")
-            proj_after = (token_steered[0] * d).sum().item()
-            print(f"[HOOK] proj_after={proj_after:.4f}  "
+            print(f"[HOOK] proj_after={(token_steered[0]*d).sum().item():.4f}  "
                   f"perturbation_norm={delta[0].item():.4f}")
             logged[0] = True
-
-        new_h = h.clone()
-        new_h[:, tok_pos, :] = token_steered.to(input[0].dtype)
-
-        return (new_h.to(input[0].dtype),) + input[1:]
+        new_h = hf.clone()
+        new_h[:, tok_pos, :] = token_steered
+        return (new_h.to(h.dtype),) + input[1:]
 
     return hook_fn
 
@@ -83,16 +81,17 @@ def _make_mean_diff_pre_hook(direction, tok_pos):
     logged = [False]
 
     def hook_fn(module, input):
-        h = input[0].clone()
-        d = direction.to(device=h.device, dtype=h.dtype)
+        h = input[0]
+        if h.shape[1] <= abs(tok_pos):   # skip generation steps (seq_len=1)
+            return input
         if not logged[0]:
-            norm_before = h[0, tok_pos, :].norm().item()
             print(f"\n[HOOK mean_diff] tok_pos={tok_pos}  "
-                  f"direction_norm={d.norm().item():.4f}  "
-                  f"activation_norm_before={norm_before:.4f}")
+                  f"direction_norm={direction.norm().item():.4f}")
             logged[0] = True
-        h[:, tok_pos, :] = h[:, tok_pos, :] + d
-        return (h,) + input[1:]
+        new_h = h.clone()
+        d = direction.to(device=h.device, dtype=h.dtype)
+        new_h[:, tok_pos, :] = new_h[:, tok_pos, :] + d
+        return (new_h,) + input[1:]
 
     return hook_fn
 
