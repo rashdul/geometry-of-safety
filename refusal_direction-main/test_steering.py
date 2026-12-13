@@ -81,13 +81,14 @@ def main():
     n_pos, n_layers, d_model = mean_diffs.shape
 
     candidates = pd.read_csv(candidates_path)
-    best = candidates.sort_values("auroc", ascending=False).iloc[0]
+    auroc_col = "auroc_val" if "auroc_val" in candidates.columns else "auroc"
+    best = candidates.sort_values(auroc_col, ascending=False).iloc[0]
     pos_lbl = int(best["pos"])
     l_cand  = int(best["layer"])
     p       = n_pos + pos_lbl   # index into mean_diffs dim-0
     tok_pos = pos_lbl
     print(f"Best candidate: pos={pos_lbl}  layer={l_cand}  "
-          f"auroc={best['auroc']:.4f}")
+          f"auroc={best[auroc_col]:.4f}")
 
     with open(datasets_path) as f:
         datasets = json.load(f)
