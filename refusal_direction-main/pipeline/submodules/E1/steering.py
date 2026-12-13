@@ -165,8 +165,8 @@ def compute_steering(
             if os.path.exists(fname):
                 continue
 
-            # Single direction from the candidate (pos, layer), scaled by alpha
-            direction = (alpha * mean_diffs[p, l_cand].float()).to(model_base.model.device)
+            # Normalized candidate direction scaled by alpha (matches paper approach)
+            direction = (alpha * _normalized(mean_diffs[p, l_cand].float())).to(model_base.model.device)
 
             # For adaptive: target projection along candidate direction
             target_proj = None
