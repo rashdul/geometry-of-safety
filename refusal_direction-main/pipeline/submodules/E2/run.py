@@ -98,6 +98,12 @@ def run_e2(config, model_base=None):
     with open(cache) as f:
         harmful_val = json.load(f)["harmful_val"]
 
+    harmful_filtered_path = os.path.join(run_root, "harmful_filtered.json")
+    if not os.path.exists(harmful_filtered_path):
+        raise FileNotFoundError(
+            f"E2 requires harmful_filtered.json — run E1 first.\nExpected: {harmful_filtered_path}"
+        )
+
     # ── Load model ────────────────────────────────────────────────
     _owns_model = model_base is None
     if _owns_model:
@@ -106,11 +112,9 @@ def run_e2(config, model_base=None):
         model_base = construct_model_base(config.model_path)
 
     # ── Baseline (no ablation) ────────────────────────────────────
-    print("\n[1/2] Baseline refusal rate (no ablation)...")
-    baseline_rr = compute_baseline(
-        model_base, harmful_val,
-        config.max_new_tokens, config.batch_size, e2_dir,
-    )
+    # Reads existing original responses from harmful_filtered.json — no generation needed.
+    print("\n[1/2] Baseline refusal rate (from harmful_filtered.json)...")
+    baseline_rr = compute_baseline(harmful_val, harmful_filtered_path, e2_dir)
 
     # ── Single-layer ablation sweep ───────────────────────────────
     print(f"\n[2/2] Single-layer ablation sweep ({n_layers} layers)...")

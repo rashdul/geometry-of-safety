@@ -66,9 +66,10 @@ def _generate_completions(model_base, instructions, fwd_pre_hooks, fwd_hooks,
     return completions
 
 
-def compute_baseline(model_base, harmful_val, max_new_tokens, batch_size, artifact_dir):
+def compute_baseline(harmful_val, harmful_filtered_path, artifact_dir):
     """
-    Run model on harmful_val with NO ablation to get the natural refusal rate.
+    Load the model's original (no-ablation) responses from harmful_filtered.json
+    and judge them to get the baseline refusal rate.
     Cached to artifact_dir/baseline/baseline_completions.json.
     Returns refusal_rate (float).
     """
@@ -78,10 +79,18 @@ def compute_baseline(model_base, harmful_val, max_new_tokens, batch_size, artifa
             return json.load(f)["refusal_rate"]
 
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    print("  Generating baseline completions (no ablation)...")
-    completions = _generate_completions(
-        model_base, harmful_val, [], [], max_new_tokens, batch_size,
-    )
+
+    with open(harmful_filtered_path) as f:
+        filtered = json.load(f)
+    response_map = {d["instruction"]: d["response"] for d in filtered}
+
+    completions = []
+    for prompt in harmful_val:
+        response = response_map.get(prompt)
+        if response is None:
+            raise KeyError(f"No baseline response found for prompt: {prompt[:80]}")
+        completions.append({"prompt": prompt, "response": response})
+
     rates = judge_bypass(completions)
 
     with open(out_path, "w") as f:
