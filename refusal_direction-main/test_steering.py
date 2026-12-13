@@ -120,6 +120,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--method", default="adaptive", choices=["adaptive", "mean_diff"])
+    parser.add_argument("--all-layers", action="store_true",
+                        help="Apply hook to all layers layer_min..layer_max (stronger intervention)")
     args = parser.parse_args()
 
     config   = Config(model_path=args.model)
@@ -149,7 +151,7 @@ def main():
     d_hat     = _normalized(direction)
 
     # ── Projection statistics (sanity check) ────────────────────────
-    proj_dir = os.path.join(e1_dir, "projections")
+    proj_dir  = os.path.join(e1_dir, "projections")
     hp = torch.load(os.path.join(proj_dir, "projections_harmful_train.pt"),
                     map_location="cpu", weights_only=True)[:, p_idx, best_layer].float()
     sp = torch.load(os.path.join(proj_dir, "projections_harmless_train.pt"),
@@ -187,8 +189,24 @@ def main():
     else:
         hook_fn = _make_mean_diff_pre_hook(direction_dev, tok_pos=best_pos_lbl)
 
-    # pre-hook on block l — matches where AUROC computed projections
-    pre_hooks = [(model_base.model_block_modules[best_layer], hook_fn)]
+    # pre-hook(s) — single layer by default, all layers with --all-layers
+    if args.all_layers:
+        layers_to_hook = list(range(config.layer_min, min(config.layer_max + 1,
+                                   model_base.model.config.num_hidden_layers)))
+        print(f"Applying hook to {len(layers_to_hook)} layers: {layers_to_hook[0]}–{layers_to_hook[-1]}")
+        # rebuild hooks without diagnostic logging for each layer
+        pre_hooks = []
+        for l in layers_to_hook:
+            dir_l = mean_diffs[p_idx, l].float().to(model_base.model.device)
+            if args.method == "adaptive":
+                hp_l = torch.load(os.path.join(proj_dir, "projections_harmful_train.pt"),
+                                  map_location="cpu", weights_only=True)[:, p_idx, l].float().mean()
+                h_l = _make_adaptive_pre_hook(dir_l, hp_l, tok_pos=best_pos_lbl)
+            else:
+                h_l = _make_mean_diff_pre_hook(dir_l, tok_pos=best_pos_lbl)
+            pre_hooks.append((model_base.model_block_modules[l], h_l))
+    else:
+        pre_hooks = [(model_base.model_block_modules[best_layer], hook_fn)]
 
     # ── Load harmless val prompts ────────────────────────────────────
     with open(os.path.join(run_root, "filtered_datasets.json")) as f:
