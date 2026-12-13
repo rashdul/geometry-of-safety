@@ -21,7 +21,7 @@ import os
 import torch
 import pandas as pd
 
-from pipeline.model_utils.model_base import construct_model_base
+from pipeline.model_utils.model_factory import construct_model_base
 from pipeline.submodules.E1.steering import (
     _make_adaptive_pre_hook,
     _make_mean_diff_pre_hook,
@@ -109,8 +109,8 @@ def main():
     # ── Load model ────────────────────────────────────────────────────────
     print("Loading model…")
     from pipeline.configs.config import Config
-    cfg = Config(model_alias=args.run_id, model_path=args.model)
-    model_base = construct_model_base(cfg.model_path)
+    cfg        = Config(model_alias=args.run_id, model_path=args.model)
+    model_base = construct_model_base(args.model)
 
     # ── Build hooks using the same pipeline functions ─────────────────────
     layers_to_hook = list(range(args.layer_min, min(args.layer_max + 1, n_layers)))
