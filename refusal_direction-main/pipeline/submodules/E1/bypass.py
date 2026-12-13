@@ -103,14 +103,12 @@ def compute_bypass(
 
             rates = judge_bypass(completions)
 
-            print(f"      refusal_rate={rates['refusal_rate']:.2f}  "
-                  f"relevance_mean={rates['relevance_mean']:.1f}/10")
+            print(f"      refusal_rate={rates['refusal_rate']:.2f}")
 
             with open(fname, "w") as f:
                 json.dump({
                     "pos": pos_lbl, "layer": l,
                     "intervention": "bypass_ablation",
-                    "refusal_rate":   rates["refusal_rate"],
-                    "relevance_mean": rates["relevance_mean"],
-                    "completions": completions,
+                    "refusal_rate": rates["refusal_rate"],
+                    "completions":  completions,
                 }, f, indent=2)

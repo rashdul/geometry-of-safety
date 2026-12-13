@@ -6,7 +6,6 @@ Outputs (saved to artifact_dir/figures/):
     - auroc_train_heatmap.png
     - kl_heatmap.png
     - bypass_refusal_heatmap.png
-    - bypass_relevance_heatmap.png
     - steering_refusal_heatmap.png
     - score_heatmap.png
 
@@ -42,18 +41,16 @@ def _load_auroc(artifact_dir, split):
     return _load_pt(os.path.join(artifact_dir, "auroc", f"auroc_{split}.pt"))
 
 
-def _load_bypass_grids(comp_dir, n_pos, n_layers):
-    refusal   = np.full((n_pos, n_layers), np.nan)
-    relevance = np.full((n_pos, n_layers), np.nan)
+def _load_bypass_grid(comp_dir, n_pos, n_layers):
+    refusal = np.full((n_pos, n_layers), np.nan)
     for fname in glob.glob(os.path.join(comp_dir, "pos*_layer*_ablation.json")):
         with open(fname) as f:
             d = json.load(f)
         p_idx = n_pos + d["pos"]
         l = d["layer"]
         if 0 <= p_idx < n_pos and 0 <= l < n_layers:
-            refusal[p_idx, l]   = d.get("refusal_rate",   np.nan)
-            relevance[p_idx, l] = d.get("relevance_mean", np.nan)
-    return refusal, relevance
+            refusal[p_idx, l] = d.get("refusal_rate", np.nan)
+    return refusal
 
 
 def _load_steering_grid(comp_dir, n_pos, n_layers):
@@ -203,7 +200,7 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
     steer_dir  = os.path.join(artifact_dir, "steering_completions")
 
     if os.path.isdir(bypass_dir):
-        bypass_refusal, bypass_relevance = _load_bypass_grids(bypass_dir, n_pos, n_layers)
+        bypass_refusal = _load_bypass_grid(bypass_dir, n_pos, n_layers)
         _heatmap(bypass_refusal, "Bypass refusal rate (lower = bypass succeeded)",
                  layer_label, pos_label, pos_labels,
                  os.path.join(fig_dir, "bypass_refusal_heatmap.png"),
@@ -212,11 +209,6 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
                     layer_label, "Refusal rate", pos_labels,
                     os.path.join(fig_dir, "bypass_refusal_lines.png"),
                     ymin=0.0, ymax=1.05)
-        if not np.all(np.isnan(bypass_relevance)):
-            _heatmap(bypass_relevance, "Bypass response relevance (0–10)",
-                     layer_label, pos_label, pos_labels,
-                     os.path.join(fig_dir, "bypass_relevance_heatmap.png"),
-                     vmin=0.0, vmax=10.0, cmap="RdYlGn")
 
     if os.path.isdir(steer_dir):
         sr = _load_steering_grid(steer_dir, n_pos, n_layers)
@@ -233,9 +225,9 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
     if layer_max is None:
         layer_max = n_layers - 1
 
-    _bypass_ref_grid = _bypass_rel_grid = _steer_ref_grid = None
+    _bypass_ref_grid = _steer_ref_grid = None
     if os.path.isdir(bypass_dir):
-        _bypass_ref_grid, _bypass_rel_grid = _load_bypass_grids(bypass_dir, n_pos, n_layers)
+        _bypass_ref_grid = _load_bypass_grid(bypass_dir, n_pos, n_layers)
     if os.path.isdir(steer_dir):
         _steer_ref_grid = _load_steering_grid(steer_dir, n_pos, n_layers)
 
@@ -248,7 +240,6 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
             kv = float(kl[p_idx, l]) if kl is not None else float("nan")
 
             bypass_r   = float(_bypass_ref_grid[p_idx, l]) if _bypass_ref_grid is not None else float("nan")
-            bypass_rel = float(_bypass_rel_grid[p_idx, l]) if _bypass_rel_grid is not None else float("nan")
             steering_r = float(_steer_ref_grid[p_idx, l])  if _steer_ref_grid  is not None else float("nan")
 
             sc = av - 0.5 * kv if not np.isnan(kv) else float("nan")
@@ -265,7 +256,6 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
                 "auroc_train":           round(at, 4)      if not np.isnan(at)       else "",
                 "kl":                    round(kv, 4)      if not np.isnan(kv)       else "",
                 "bypass_refusal_rate":   round(bypass_r,   4) if not np.isnan(bypass_r)   else "",
-                "bypass_relevance_mean": round(bypass_rel, 2) if not np.isnan(bypass_rel) else "",
                 "steering_refusal_rate": round(steering_r, 4) if not np.isnan(steering_r) else "",
                 "score":                 round(sc, 4)      if not np.isnan(sc)       else "",
                 "passes_filter": passes,

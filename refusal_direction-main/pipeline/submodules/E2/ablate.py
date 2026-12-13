@@ -95,8 +95,7 @@ def compute_single_layer_ablation(
         )
 
         rates = judge_bypass(completions)
-        print(f"    layer={l}  refusal_rate={rates['refusal_rate']:.2f}  "
-              f"relevance_mean={rates['relevance_mean']:.1f}/10")
+        print(f"    layer={l}  refusal_rate={rates['refusal_rate']:.2f}")
 
         with open(fname, "w") as f:
             json.dump({
@@ -104,6 +103,5 @@ def compute_single_layer_ablation(
                 "p_idx": p_idx,
                 "intervention": "single_layer_ablation",
                 "refusal_rate": rates["refusal_rate"],
-                "relevance_mean": rates["relevance_mean"],
-                "completions": completions,
+                "completions":  completions,
             }, f, indent=2)
