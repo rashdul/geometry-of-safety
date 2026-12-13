@@ -109,8 +109,6 @@ def main():
 
     # ── Load model ────────────────────────────────────────────────────────
     print("Loading model…")
-    from pipeline.configs.config import Config
-    cfg        = Config(model_alias=args.run_id, model_path=args.model)
     model_base = construct_model_base(args.model)
 
     # ── Build hooks using the same pipeline functions ─────────────────────
