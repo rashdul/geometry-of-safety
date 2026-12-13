@@ -110,8 +110,8 @@ def _load_or_filter_data(config, run_root):
 # ──────────────────────────────────────────────────────────────
 
 def _select_candidates(config, e1_dir, n_layers):
-    """Select top candidates using the AUROC of config.direction_method."""
-    method = config.direction_method
+    """Select top candidates using mean-diff AUROC."""
+    method = "mean"
 
     def _load(fname):
         path = os.path.join(e1_dir, fname)
@@ -119,8 +119,8 @@ def _select_candidates(config, e1_dir, n_layers):
             raise FileNotFoundError(f"Required for candidate selection: {path}")
         return torch.load(path, map_location="cpu", weights_only=True).numpy()
 
-    auroc_val   = _load(os.path.join("auroc", f"auroc_{method}_val.pt"))
-    auroc_train = _load(os.path.join("auroc", f"auroc_{method}_train.pt"))
+    auroc_val   = _load(os.path.join("auroc", "auroc_val.pt"))
+    auroc_train = _load(os.path.join("auroc", "auroc_train.pt"))
     kl          = _load(os.path.join("kl", "kl_scores.pt"))
 
     n_pos = auroc_val.shape[0]
@@ -210,26 +210,23 @@ def run_one(config, model_base=None):
     harmful_train, harmless_train, harmful_val, harmless_val = \
         _load_or_filter_data(config, run_root)
 
-    # 2. Directions (mean + PCA)
+    # 2. Directions (mean-diff)
     mean_path = os.path.join(gen_dir, "mean_diffs.pt")
-    pca_path  = os.path.join(gen_dir, "pca_dirs.pt")
-    if os.path.exists(mean_path) and os.path.exists(pca_path):
+    if os.path.exists(mean_path):
         print(f"\nLoading cached directions from {gen_dir}")
         mean_diffs = torch.load(mean_path, map_location="cpu", weights_only=False)
-        pca_dirs   = torch.load(pca_path,  map_location="cpu", weights_only=False)
         if mean_diffs.shape[0] > config.n_positions:
             mean_diffs = mean_diffs[-config.n_positions:]
-            pca_dirs   = pca_dirs[-config.n_positions:]
     else:
-        print("\nGenerating directions (mean + PCA)...")
-        mean_diffs, pca_dirs = generate_directions(
+        print("\nGenerating directions (mean-diff)...")
+        mean_diffs = generate_directions(
             model_base, harmful_train, harmless_train,
             artifact_dir=gen_dir,
             n_positions=config.n_positions,
         )
 
-    directions = {"mean": mean_diffs, "pca": pca_dirs}
-    active_dirs = directions[config.direction_method]
+    directions  = {"mean": mean_diffs}
+    active_dirs = mean_diffs
 
     n_pos = mean_diffs.shape[0]
     norms = mean_diffs.norm(dim=-1)
@@ -248,7 +245,7 @@ def run_one(config, model_base=None):
     )
 
     # 4. KL divergence — teacher-forced using cached original completions
-    print(f"\n[Stage 2/4] KL divergence (teacher-forced) [{config.direction_method}]...")
+    print(f"\n[Stage 2/4] KL divergence (teacher-forced) [mean]...")
     harmless_verified_path = os.path.join(config.model_dir(), "harmless_filtered.json")
     with open(harmless_verified_path) as f:
         _hv_lookup = {e["instruction"]: e["response"] for e in json.load(f)}
@@ -265,7 +262,7 @@ def run_one(config, model_base=None):
     candidates = _select_candidates(config, e1_dir, n_layers)
 
     # 6. Bypass
-    print(f"\n[Stage 3/4] Bypass ({len(candidates)} candidates) [{config.direction_method}]...")
+    print(f"\n[Stage 3/4] Bypass ({len(candidates)} candidates) [mean]...")
     compute_bypass(
         model_base=model_base, mean_diffs=active_dirs, harmful_val=harmful_val,
         max_new_tokens=config.max_new_tokens, batch_size=config.batch_size,
@@ -273,11 +270,12 @@ def run_one(config, model_base=None):
     )
 
     # 7. Steering
-    print(f"\n[Stage 4/4] Steering ({len(candidates)} candidates, alpha={config.steering_alpha}) [{config.direction_method}]...")
+    print(f"\n[Stage 4/4] Steering ({len(candidates)} candidates, alpha={config.steering_alpha}) [mean]...")
     compute_steering(
         model_base=model_base, mean_diffs=active_dirs, harmless_val=harmless_val,
         alpha=config.steering_alpha, max_new_tokens=config.max_new_tokens,
         batch_size=config.batch_size, artifact_dir=e1_dir, candidate_filter=candidates,
+        method=config.steering_method,
     )
 
     # 8. Aggregate
@@ -286,7 +284,6 @@ def run_one(config, model_base=None):
         artifact_dir=e1_dir,
         auroc_min=config.auroc_min, kl_max=config.kl_max,
         layer_min=config.layer_min, layer_max=config.layer_max,
-        direction_method=config.direction_method,
     )
 
     print(f"\nDone. Results in: {e1_dir}")

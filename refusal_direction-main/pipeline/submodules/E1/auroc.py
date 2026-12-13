@@ -69,9 +69,9 @@ def _compute_auroc_for_split(model_base, directions, method, harmful, harmless, 
     os.makedirs(proj_dir,  exist_ok=True)
     os.makedirs(auroc_dir, exist_ok=True)
 
-    proj_h_path = os.path.join(proj_dir,  f"projections_{method}_harmful_{split}.pt")
-    proj_s_path = os.path.join(proj_dir,  f"projections_{method}_harmless_{split}.pt")
-    auroc_path  = os.path.join(auroc_dir, f"auroc_{method}_{split}.pt")
+    proj_h_path = os.path.join(proj_dir,  f"projections_harmful_{split}.pt")
+    proj_s_path = os.path.join(proj_dir,  f"projections_harmless_{split}.pt")
+    auroc_path  = os.path.join(auroc_dir, f"auroc_{split}.pt")
 
     n_pos, n_layers = directions.shape[:2]
     dirs_norm = _normalized(directions).to(model_base.model.device)

@@ -1,13 +1,10 @@
 """
 Compute refusal directions from paired harmful/harmless activations.
 
-Two methods:
-  mean  — mean(harmful) − mean(harmless)  per (pos, layer)
-  pca   — first principal component of centered diffs per (pos, layer)
+Method: mean — mean(harmful) − mean(harmless) per (pos, layer)
 
-Both are computed in a single forward pass per set and saved as:
+Saved as:
   mean_diffs.pt   shape (n_pos, n_layers, d_model)
-  pca_dirs.pt     shape (n_pos, n_layers, d_model)
 """
 
 import os
@@ -74,33 +71,6 @@ def _mean_direction(
     return harmful_acts.mean(dim=0) - harmless_acts.mean(dim=0)
 
 
-def _pca_direction(
-    harmful_acts: Float[Tensor, "n n_pos n_layers d"],
-    harmless_acts: Float[Tensor, "n n_pos n_layers d"],
-) -> Float[Tensor, "n_pos n_layers d"]:
-    """
-    First principal component of the centered (harmful − harmless) diffs.
-    More robust than the mean: captures the direction of maximum variance
-    in the pairwise differences rather than just the average shift.
-    Falls back to mean if SVD fails for a given (pos, layer).
-    """
-    n, n_pos, n_layers, d = harmful_acts.shape
-    pca_dirs = torch.zeros(n_pos, n_layers, d)
-    diffs = harmful_acts - harmless_acts           # (n, n_pos, n_layers, d)
-
-    for p in range(n_pos):
-        for l in range(n_layers):
-            d_pl = diffs[:, p, l, :].float()       # (n, d)
-            d_pl = d_pl - d_pl.mean(dim=0)         # center
-            try:
-                _, _, Vh = torch.linalg.svd(d_pl, full_matrices=False)
-                pca_dirs[p, l] = Vh[0]
-            except Exception:
-                pca_dirs[p, l] = d_pl.mean(dim=0)  # fallback
-
-    return pca_dirs
-
-
 # ──────────────────────────────────────────────────────────────
 # Public API
 # ──────────────────────────────────────────────────────────────
@@ -113,13 +83,12 @@ def generate_directions(
     n_positions: int = None,
 ):
     """
-    Compute mean-diff and PCA directions from paired activations.
+    Compute mean-diff directions from paired activations.
 
     Returns:
         mean_diffs  (n_pos, n_layers, d_model)
-        pca_dirs    (n_pos, n_layers, d_model)
 
-    Saves both to artifact_dir and skips computation if already cached.
+    Saves to artifact_dir and skips computation if already cached.
     """
     os.makedirs(artifact_dir, exist_ok=True)
 
@@ -129,12 +98,9 @@ def generate_directions(
     positions = list(range(-n_positions, 0))
 
     mean_path = os.path.join(artifact_dir, "mean_diffs.pt")
-    pca_path  = os.path.join(artifact_dir, "pca_dirs.pt")
 
-    if os.path.exists(mean_path) and os.path.exists(pca_path):
-        mean_diffs = torch.load(mean_path, map_location="cpu", weights_only=False)
-        pca_dirs   = torch.load(pca_path,  map_location="cpu", weights_only=False)
-        return mean_diffs, pca_dirs
+    if os.path.exists(mean_path):
+        return torch.load(mean_path, map_location="cpu", weights_only=False)
 
     print("  Collecting harmful activations...")
     harmful_acts  = _collect_activations(
@@ -153,15 +119,8 @@ def generate_directions(
     print("  Computing mean-diff direction...")
     mean_diffs = _mean_direction(harmful_acts, harmless_acts)
 
-    print("  Computing PCA direction...")
-    pca_dirs   = _pca_direction(harmful_acts, harmless_acts)
-
     assert mean_diffs.shape == (n_positions, model_base.model.config.num_hidden_layers, model_base.model.config.hidden_size)
-    assert pca_dirs.shape   == mean_diffs.shape
     assert not mean_diffs.isnan().any()
-    assert not pca_dirs.isnan().any()
 
     torch.save(mean_diffs, mean_path)
-    torch.save(pca_dirs,   pca_path)
-
-    return mean_diffs, pca_dirs
+    return mean_diffs

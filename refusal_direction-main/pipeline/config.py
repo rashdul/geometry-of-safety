@@ -18,7 +18,7 @@ class Config:
     auroc_min: float = 0.95     # minimum AUROC on val to keep a candidate
     auroc_train_min: float = 0.95
     kl_max: float = 0.20        # maximum KL divergence (collateral damage)
-    layer_min: int = 0
+    layer_min: int = 5
     layer_max: int = 32
 
     # ── Candidate selection ──────────────────────────────────────────────────
@@ -26,14 +26,10 @@ class Config:
     explore_min_gap: int = 1    # minimum layer distance between selected candidates
     top_n: int = 20             # number of candidates to run bypass + steering on
 
-    # ── Direction method ─────────────────────────────────────────────────────
-    # Both "mean" and "pca" directions are always computed and compared in AUROC.
-    # This selects which one to use for the expensive stages: KL, bypass, steering.
-    direction_method: str = "pca"   # "mean" or "pca"
-
     # ── Generation ───────────────────────────────────────────────────────────
     max_new_tokens: int = 512
-    steering_alpha: int = 8     # activation-addition coefficient on unit-norm direction
+    steering_alpha: float = 15.0    # only used if steering_method="fixed" (legacy)
+    steering_method: str = "adaptive"  # "mean_diff" or "adaptive" (no manual alpha needed)
 
     # ── Run ──────────────────────────────────────────────────────────────────
     run_tag: str = ""         # appended to output folder; change to start a fresh run
