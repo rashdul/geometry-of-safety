@@ -70,11 +70,11 @@ def _wrap_with_diag(hook_fn, label):
 def main():
     args = parse_args()
 
-    base_dir = os.path.join("pipeline", "runs", args.run_id, "E1")
-    mean_diffs_path = os.path.join(base_dir, "mean_diffs.pt")
-    candidates_path = os.path.join(base_dir, "candidates.csv")
-    datasets_path   = os.path.join("pipeline", "runs", args.run_id,
-                                   "filtered_datasets.json")
+    run_dir         = os.path.join("pipeline", "runs", args.run_id)
+    e1_dir          = os.path.join(run_dir, "E1")
+    mean_diffs_path = os.path.join(run_dir, "generate_directions", "mean_diffs.pt")
+    candidates_path = os.path.join(e1_dir, "candidates.csv")
+    datasets_path   = os.path.join(run_dir, "filtered_datasets.json")
 
     # ── Load artifacts ────────────────────────────────────────────────────
     mean_diffs = torch.load(mean_diffs_path, map_location="cpu", weights_only=True)
@@ -95,7 +95,7 @@ def main():
     print(f"Testing on {len(harmless_val)} harmless_val prompts\n")
 
     # ── Sanity-check: mean_harmful_proj ≈ dir_norm ───────────────────────
-    proj_path = os.path.join(base_dir, "projections",
+    proj_path = os.path.join(e1_dir, "projections",
                              "projections_harmful_train.pt")
     projs = None
     if os.path.exists(proj_path):
