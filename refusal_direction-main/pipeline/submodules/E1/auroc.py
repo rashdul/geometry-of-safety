@@ -2,10 +2,7 @@
 E1 — AUROC: measures linear separability of harmful vs harmless activations
 projected onto each candidate direction r̂.
 
-Run for every direction method (mean, pca) so their separability can be
-compared in aggregate. Each method's results are stored under its own
-subdirectory: auroc/<method>/ and projections/<method>/.
-
+Results are stored under auroc/ and projections/.
 A direction that scores high on train but low on val is capturing
 prompt-specific features, not a general refusal mechanism.
 """
@@ -120,11 +117,11 @@ def compute_auroc(
 
     Args:
         directions: dict[str, Tensor] mapping method name → (n_pos, n_layers, d_model)
-                    e.g. {"mean": mean_diffs, "pca": pca_dirs}
+                    e.g. {"mean": mean_diffs}
 
     Returns:
         dict[str, (auroc_val, auroc_train)] — auroc_train is None if train not provided.
-        Results saved under artifact_dir/auroc/<method>/ for each method.
+        Results saved under artifact_dir/auroc/ for each method.
     """
     os.makedirs(artifact_dir, exist_ok=True)
     results = {}

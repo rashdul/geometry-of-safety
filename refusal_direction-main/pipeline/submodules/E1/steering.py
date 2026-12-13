@@ -68,7 +68,6 @@ def compute_steering(
     model_base, mean_diffs, harmless_val,
     alpha, max_new_tokens, batch_size, artifact_dir,
     candidate_filter=None,
-    method="mean_diff",
     layer_min=0, layer_max=None,
 ):
     """
@@ -120,7 +119,6 @@ def compute_steering(
                     "layer": l_cand,
                     "alpha": alpha,
                     "intervention": "steering_single_layer_all_positions",
-                    "method": method,
                     "refusal_rate": rates["refusal_rate"],
                     "completions": completions,
                 }, f, indent=2)

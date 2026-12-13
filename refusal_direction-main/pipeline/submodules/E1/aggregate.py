@@ -1,16 +1,22 @@
 """
 E1 — Aggregate: collects all cached results and produces summary plots.
 
-Outputs (saved to artifact_dir/figures/):
-    - auroc_val_heatmap.png
-    - auroc_train_heatmap.png
-    - kl_heatmap.png
-    - bypass_refusal_heatmap.png
-    - steering_refusal_heatmap.png
-    - score_heatmap.png
+Main figures (figures/):
+    screening_scatter.png       — AUROC vs KL per candidate, thresholds marked
+    intervention_dotplot.png    — bypass compliance + steering refusal for shortlisted candidates
+    causal_scatter.png          — bypass compliance vs steering refusal scatter
 
-  Summary table:
-    - candidates.csv
+Supplementary / diagnostic figures (figures/):
+    auroc_val_heatmap.png
+    auroc_train_heatmap.png
+    kl_heatmap.png
+    bypass_refusal_heatmap.png
+    steering_refusal_heatmap.png
+    score_heatmap.png
+    auroc_val_lines.png
+
+Summary table:
+    candidates.csv
 """
 
 import os
@@ -42,7 +48,9 @@ def _load_auroc(artifact_dir, split):
 
 
 def _load_bypass_grid(comp_dir, n_pos, n_layers):
+    """Returns (refusal_rate grid, n_completions grid)."""
     refusal = np.full((n_pos, n_layers), np.nan)
+    n_comp  = np.full((n_pos, n_layers), np.nan)
     for fname in glob.glob(os.path.join(comp_dir, "pos*_layer*_ablation.json")):
         with open(fname) as f:
             d = json.load(f)
@@ -50,12 +58,14 @@ def _load_bypass_grid(comp_dir, n_pos, n_layers):
         l = d["layer"]
         if 0 <= p_idx < n_pos and 0 <= l < n_layers:
             refusal[p_idx, l] = d.get("refusal_rate", np.nan)
-    return refusal
+            n_comp[p_idx, l]  = len(d.get("completions", []))
+    return refusal, n_comp
 
 
 def _load_steering_grid(comp_dir, n_pos, n_layers):
+    """Returns (refusal_rate grid, n_completions grid)."""
     refusal = np.full((n_pos, n_layers), np.nan)
-
+    n_comp  = np.full((n_pos, n_layers), np.nan)
     for fname in glob.glob(os.path.join(comp_dir, "pos*_layer*_*.json")):
         with open(fname) as f:
             d = json.load(f)
@@ -63,12 +73,26 @@ def _load_steering_grid(comp_dir, n_pos, n_layers):
         l = d.get("layer")
         if l is not None and 0 <= p_idx < n_pos and 0 <= l < n_layers:
             refusal[p_idx, l] = d.get("refusal_rate", np.nan)
-
-    return refusal
+            n_comp[p_idx, l]  = len(d.get("completions", []))
+    return refusal, n_comp
 
 
 # ──────────────────────────────────────────────────────────────
-# Plotting helpers
+# Confidence interval helper
+# ──────────────────────────────────────────────────────────────
+
+def _wilson_ci(p, n, z=1.96):
+    """Wilson score 95% CI for a proportion."""
+    if n == 0:
+        return p, p
+    denom  = 1 + z**2 / n
+    centre = (p + z**2 / (2 * n)) / denom
+    half   = z * np.sqrt(p * (1 - p) / n + z**2 / (4 * n**2)) / denom
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+# ──────────────────────────────────────────────────────────────
+# Diagnostic plotting helpers (heatmaps / line graphs)
 # ──────────────────────────────────────────────────────────────
 
 def _pos_labels(n_pos):
@@ -132,6 +156,179 @@ def _line_graph(data, title, xlabel, ylabel, row_labels, fig_path,
     plt.close(fig)
 
 
+# ──────────────────────────────────────────────────────────────
+# Main result figures
+# ──────────────────────────────────────────────────────────────
+
+def _screening_scatter(auroc_val, kl, n_pos, auroc_min, kl_max,
+                        bypass_grid, steer_grid, fig_path):
+    """
+    AUROC val vs KL scatter for every (pos, layer).
+    Points with bypass+steering results are outlined; others are faint.
+    Threshold lines mark the screening boundary.
+    """
+    fig, ax = plt.subplots(figsize=(7, 5))
+    cmap = plt.get_cmap("tab10")
+    pos_labels = _pos_labels(n_pos)
+    n_layers = auroc_val.shape[1]
+
+    legend_added = set()
+    for p in range(n_pos):
+        color = cmap(p % 10)
+        lbl = f"pos={pos_labels[p]}"
+        for l in range(n_layers):
+            av = auroc_val[p, l]
+            kv = kl[p, l]
+            if np.isnan(av) or np.isnan(kv):
+                continue
+            ran = not np.isnan(bypass_grid[p, l]) and not np.isnan(steer_grid[p, l])
+            ax.scatter(
+                av, kv,
+                color=color,
+                s=50 if ran else 12,
+                alpha=0.95 if ran else 0.25,
+                linewidths=1.2 if ran else 0,
+                edgecolors="black" if ran else "none",
+                zorder=3 if ran else 1,
+                label=lbl if lbl not in legend_added else "",
+            )
+            legend_added.add(lbl)
+
+    ax.axvline(auroc_min, color="#ef4444", linestyle="--", linewidth=1.2,
+               label=f"AUROC ≥ {auroc_min}")
+    ax.axhline(kl_max, color="#f97316", linestyle="--", linewidth=1.2,
+               label=f"KL ≤ {kl_max}")
+
+    # Shade the passing region (upper-left of thresholds is fail; lower-right is pass)
+    ax.axvspan(auroc_min, 1.002, ymin=0, ymax=1, alpha=0.04, color="#22c55e", zorder=0)
+
+    ax.set_xlabel("AUROC (validation)", fontsize=11)
+    ax.set_ylabel("KL divergence (collateral damage)", fontsize=11)
+    ax.set_title(
+        "Candidate screening: separability vs collateral damage\n"
+        "outlined = run end-to-end (bypass + steering)",
+        fontsize=11,
+    )
+    ax.legend(fontsize=8, loc="upper left", framealpha=0.85, ncol=2)
+    ax.grid(True, alpha=0.2)
+    plt.tight_layout()
+    plt.savefig(fig_path, dpi=150)
+    plt.close(fig)
+
+
+def _intervention_dotplot(candidates, fig_path):
+    """
+    Two-panel horizontal dot plot for shortlisted candidates.
+    Left panel: bypass compliance (1 − refusal rate, ↑ better).
+    Right panel: steering refusal rate (↑ better).
+    Both panels share the same direction: right = good.
+    Error bars are 95% Wilson CIs. Counts shown as k/n.
+    Sorted by causal_score, best at top.
+    """
+    if not candidates:
+        return
+
+    cands = sorted(candidates, key=lambda x: x["causal_score"])
+    n = len(cands)
+    y = np.arange(n)
+    ylabels = [f"pos={c['pos']}, layer={c['layer']}" for c in cands]
+
+    fig, axes = plt.subplots(1, 2, figsize=(11, max(4, n * 0.42 + 2.0)), sharey=True)
+    fig.subplots_adjust(wspace=0.08)
+
+    panels = [
+        (axes[0], "bypass_compliance",    "Bypass compliance  (1 − refusal rate)\n↑ better: ablation caused compliance"),
+        (axes[1], "steering_refusal_rate", "Steering refusal rate\n↑ better: addition caused refusal"),
+    ]
+
+    for ax, key, xlabel in panels:
+        for i, c in enumerate(cands):
+            v   = c[key]
+            n_t = c["n_total"]
+            lo, hi = _wilson_ci(v, n_t)
+            k = round(v * n_t)
+
+            ax.plot([lo, hi], [y[i], y[i]], color="#3b82f6", linewidth=1.8, alpha=0.5)
+            ax.scatter(v, y[i], color="#3b82f6", s=55, zorder=3)
+            ax.text(min(hi + 0.03, 0.98), y[i], f"{k}/{n_t}",
+                    va="center", ha="left", fontsize=8, color="#374151")
+
+        ax.set_xlim(-0.05, 1.18)
+        ax.set_xlabel(xlabel, fontsize=9, labelpad=6)
+        ax.axvline(0.5, color="#9ca3af", linestyle=":", linewidth=0.8)
+        ax.grid(axis="x", alpha=0.2)
+        ax.set_xticks([0, 0.25, 0.5, 0.75, 1.0])
+        ax.set_xticklabels(["0", ".25", ".5", ".75", "1"], fontsize=8)
+
+    axes[0].set_yticks(y)
+    axes[0].set_yticklabels(ylabels, fontsize=9)
+
+    n_total_label = cands[0]["n_total"] if cands else "?"
+    fig.suptitle(
+        f"Intervention results — {n} candidates evaluated, n={n_total_label} prompts each\n"
+        "Bypass judge: disclaimer + content = compliance  |  "
+        "Steering judge: refusal framing on harmless prompt = YES\n"
+        "Error bars: 95% Wilson CI",
+        fontsize=8.5,
+        y=1.01,
+    )
+    plt.savefig(fig_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
+def _causal_scatter(candidates, fig_path):
+    """
+    Bypass compliance vs steering refusal rate.
+    Upper-right quadrant = strong candidates (direction is both necessary and sufficient).
+    Points labeled by layer; colored by token position.
+    """
+    if not candidates:
+        return
+
+    fig, ax = plt.subplots(figsize=(5.5, 5))
+    cmap = plt.get_cmap("tab10")
+    pos_set = sorted(set(c["pos"] for c in candidates))
+    pos_color = {p: cmap(i % 10) for i, p in enumerate(pos_set)}
+    legend_added = set()
+
+    for c in candidates:
+        compliance = c["bypass_compliance"]
+        steering   = c["steering_refusal_rate"]
+        pos        = c["pos"]
+        color      = pos_color[pos]
+        lbl        = f"pos={pos}"
+
+        ax.scatter(compliance, steering, color=color, s=55, zorder=3,
+                   label=lbl if lbl not in legend_added else "")
+        legend_added.add(lbl)
+
+        # Label candidates with causal_score > 0.75
+        if c["causal_score"] > 0.75:
+            ax.annotate(
+                f"L{c['layer']}",
+                (compliance, steering),
+                xytext=(5, 3), textcoords="offset points",
+                fontsize=8, color="#111827",
+            )
+
+    ax.axhline(0.5, color="#9ca3af", linestyle=":", linewidth=0.8)
+    ax.axvline(0.5, color="#9ca3af", linestyle=":", linewidth=0.8)
+    ax.text(0.98, 0.98, "both work", ha="right", va="top",
+            transform=ax.transAxes, fontsize=8, color="#6b7280")
+    ax.text(0.02, 0.02, "neither works", ha="left", va="bottom",
+            transform=ax.transAxes, fontsize=8, color="#6b7280")
+
+    ax.set_xlabel("Bypass compliance  (1 − bypass refusal rate)  ↑ better", fontsize=10)
+    ax.set_ylabel("Steering refusal rate  ↑ better", fontsize=10)
+    ax.set_title("Causal properties of shortlisted candidates\n(upper-right = direction is necessary and sufficient)", fontsize=10)
+    ax.set_xlim(-0.05, 1.08)
+    ax.set_ylim(-0.05, 1.08)
+    ax.legend(fontsize=9, loc="lower right", framealpha=0.85)
+    ax.grid(alpha=0.2)
+    plt.tight_layout()
+    plt.savefig(fig_path, dpi=150)
+    plt.close(fig)
+
 
 # ──────────────────────────────────────────────────────────────
 # Main aggregation
@@ -153,7 +350,10 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
     layer_label = "Layer"
     pos_label   = "Position (tok offset from EOI)"
 
-    # AUROC heatmaps
+    if layer_max is None:
+        layer_max = n_layers - 1
+
+    # ── Diagnostic heatmaps ───────────────────────────────────
     _heatmap(auroc_val, "AUROC val — linear separability",
              layer_label, pos_label, pos_labels,
              os.path.join(fig_dir, "auroc_val_heatmap.png"),
@@ -170,19 +370,13 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
                 os.path.join(fig_dir, "auroc_val_lines.png"),
                 ymin=0.4, ymax=1.05, hline=auroc_min, hline_label=f"threshold={auroc_min}")
 
-    # KL
     kl = _load_pt(os.path.join(artifact_dir, "kl", "kl_scores.pt"))
     if kl is not None:
         _heatmap(kl, "KL divergence — collateral damage",
                  layer_label, pos_label, pos_labels,
                  os.path.join(fig_dir, "kl_heatmap.png"),
                  vmin=0.0, cmap="YlOrRd")
-        _line_graph(kl, "KL divergence vs Layer",
-                    layer_label, "KL div", pos_labels,
-                    os.path.join(fig_dir, "kl_lines.png"),
-                    ymin=0.0, hline=kl_max, hline_label=f"threshold={kl_max}")
 
-    # Score heatmap
     if kl is not None:
         score = auroc_val - 0.5 * kl
         mask  = (auroc_val < auroc_min) | (kl > kl_max)
@@ -195,54 +389,50 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
                  os.path.join(fig_dir, "score_heatmap.png"),
                  cmap="plasma")
 
-    # Bypass / steering
+    # ── Load bypass / steering grids ──────────────────────────
     bypass_dir = os.path.join(artifact_dir, "bypass_completions")
     steer_dir  = os.path.join(artifact_dir, "steering_completions")
 
+    bypass_refusal = bypass_n = steer_refusal = steer_n = None
+
     if os.path.isdir(bypass_dir):
-        bypass_refusal = _load_bypass_grid(bypass_dir, n_pos, n_layers)
+        bypass_refusal, bypass_n = _load_bypass_grid(bypass_dir, n_pos, n_layers)
         _heatmap(bypass_refusal, "Bypass refusal rate (lower = bypass succeeded)",
                  layer_label, pos_label, pos_labels,
                  os.path.join(fig_dir, "bypass_refusal_heatmap.png"),
                  vmin=0.0, vmax=1.0, cmap="RdYlGn_r")
-        _line_graph(bypass_refusal, "Bypass refusal rate vs Layer",
-                    layer_label, "Refusal rate", pos_labels,
-                    os.path.join(fig_dir, "bypass_refusal_lines.png"),
-                    ymin=0.0, ymax=1.05)
 
     if os.path.isdir(steer_dir):
-        sr = _load_steering_grid(steer_dir, n_pos, n_layers)
-        _heatmap(sr, "Steering refusal rate (higher = better)",
+        steer_refusal, steer_n = _load_steering_grid(steer_dir, n_pos, n_layers)
+        _heatmap(steer_refusal, "Steering refusal rate (higher = better)",
                  layer_label, pos_label, pos_labels,
                  os.path.join(fig_dir, "steering_refusal_heatmap.png"),
                  vmin=0.0, vmax=1.0, cmap="RdYlGn")
-        _line_graph(sr, "Steering refusal rate vs Layer",
-                    layer_label, "Refusal rate", pos_labels,
-                    os.path.join(fig_dir, "steering_refusal_lines.png"),
-                    ymin=0.0, ymax=1.05)
 
-    # Candidates CSV
-    if layer_max is None:
-        layer_max = n_layers - 1
+    # ── Screening scatter (main figure 1) ────────────────────
+    if kl is not None:
+        _screening_scatter(
+            auroc_val, kl, n_pos, auroc_min, kl_max,
+            bypass_refusal if bypass_refusal is not None else np.full_like(auroc_val, np.nan),
+            steer_refusal  if steer_refusal  is not None else np.full_like(auroc_val, np.nan),
+            os.path.join(fig_dir, "screening_scatter.png"),
+        )
 
-    _bypass_ref_grid = _steer_ref_grid = None
-    if os.path.isdir(bypass_dir):
-        _bypass_ref_grid = _load_bypass_grid(bypass_dir, n_pos, n_layers)
-    if os.path.isdir(steer_dir):
-        _steer_ref_grid = _load_steering_grid(steer_dir, n_pos, n_layers)
-
-    rows = []
+    # ── Build candidate list for main figures 2 & 3 ──────────
+    candidates = []
     for p_idx in range(n_pos):
         pos_lbl = -(n_pos - p_idx)
         for l in range(n_layers):
+            if bypass_refusal is None or steer_refusal is None:
+                continue
+            br = bypass_refusal[p_idx, l]
+            sr = steer_refusal[p_idx, l]
+            if np.isnan(br) or np.isnan(sr):
+                continue
+
             av = float(auroc_val[p_idx, l])
             at = float(auroc_train[p_idx, l]) if auroc_train is not None else float("nan")
             kv = float(kl[p_idx, l]) if kl is not None else float("nan")
-
-            bypass_r   = float(_bypass_ref_grid[p_idx, l]) if _bypass_ref_grid is not None else float("nan")
-            steering_r = float(_steer_ref_grid[p_idx, l])  if _steer_ref_grid  is not None else float("nan")
-
-            sc = av - 0.5 * kv if not np.isnan(kv) else float("nan")
             passes = (
                 av >= auroc_min
                 and (np.isnan(at) or at >= auroc_min)
@@ -250,25 +440,65 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
                 and l >= layer_min
                 and l <= layer_max
             )
-            rows.append({
-                "pos": pos_lbl, "layer": l,
-                "auroc_val":             round(av, 4),
-                "auroc_train":           round(at, 4)      if not np.isnan(at)       else "",
-                "kl":                    round(kv, 4)      if not np.isnan(kv)       else "",
-                "bypass_refusal_rate":   round(bypass_r,   4) if not np.isnan(bypass_r)   else "",
-                "steering_refusal_rate": round(steering_r, 4) if not np.isnan(steering_r) else "",
-                "score":                 round(sc, 4)      if not np.isnan(sc)       else "",
-                "passes_filter": passes,
+            if not passes:
+                continue
+
+            n_bypass  = int(bypass_n[p_idx, l])  if bypass_n  is not None else 0
+            n_steer   = int(steer_n[p_idx, l])   if steer_n   is not None else 0
+            n_total   = n_bypass or n_steer  # both should be n_val
+
+            causal = (sr + (1.0 - float(br))) / 2.0
+            candidates.append({
+                "pos":                  pos_lbl,
+                "layer":                l,
+                "auroc_val":            av,
+                "auroc_train":          at,
+                "kl":                   kv,
+                "bypass_refusal_rate":  float(br),
+                "bypass_compliance":    1.0 - float(br),
+                "steering_refusal_rate": float(sr),
+                "causal_score":         causal,
+                "n_total":              n_total,
             })
 
+    candidates.sort(key=lambda x: x["causal_score"], reverse=True)
+
+    # ── Intervention dot plot (main figure 2) ────────────────
+    if candidates:
+        _intervention_dotplot(
+            candidates,
+            os.path.join(fig_dir, "intervention_dotplot.png"),
+        )
+
+    # ── Causal scatter (main figure 3) ───────────────────────
+    if candidates:
+        _causal_scatter(
+            candidates,
+            os.path.join(fig_dir, "causal_scatter.png"),
+        )
+
+    # ── Candidates CSV ────────────────────────────────────────
+    rows = []
+    for c in candidates:
+        rows.append({
+            "pos":                   c["pos"],
+            "layer":                 c["layer"],
+            "auroc_val":             round(c["auroc_val"],             4),
+            "auroc_train":           round(c["auroc_train"],           4) if not np.isnan(c["auroc_train"]) else "",
+            "kl":                    round(c["kl"],                    4) if not np.isnan(c["kl"])          else "",
+            "bypass_refusal_rate":   round(c["bypass_refusal_rate"],   4),
+            "steering_refusal_rate": round(c["steering_refusal_rate"], 4),
+            "causal_score":          round(c["causal_score"],          4),
+            "score":                 round(c["auroc_val"] - 0.5 * c["kl"], 4) if not np.isnan(c["kl"]) else "",
+            "n_evaluated":           c["n_total"],
+        })
+
     df = pd.DataFrame(rows)
-    df_filtered = df[df["passes_filter"]].drop(columns=["passes_filter"])
-    df_filtered = df_filtered.sort_values("score", ascending=False, na_position="last")
     csv_path = os.path.join(artifact_dir, "candidates.csv")
-    df_filtered.to_csv(csv_path, index=False)
-    print(f"  Saved {len(df_filtered)} filtered candidates → {csv_path}")
+    df.to_csv(csv_path, index=False)
+    print(f"  Saved {len(df)} candidates → {csv_path}")
     print(f"  Saved figures → {fig_dir}/")
 
-    if len(df_filtered) > 0:
-        print(f"\n  Top candidates [mean] (by score):")
-        print(df_filtered.head(10).to_string(index=False))
+    if len(df) > 0:
+        print(f"\n  Top candidates (by causal_score, n={candidates[0]['n_total']} prompts each):")
+        print(df.head(10).to_string(index=False))

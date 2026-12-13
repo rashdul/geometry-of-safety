@@ -1,13 +1,13 @@
 """
 E1 Orchestrator — runs the full E1 pipeline in order:
   1. Load + filter datasets
-  2. Generate mean-diff and PCA directions
-  3. AUROC for both directions (comparison)
-  4. Teacher-forced KL divergence (using config.direction_method + cached completions)
+  2. Generate mean-diff directions
+  3. AUROC
+  4. Teacher-forced KL divergence
   5. Auto-select top candidates by score
-  6. Bypass (using config.direction_method)
-  7. Steering (using config.direction_method)
-  8. Aggregate (heatmaps, comparison plots, candidates.csv)
+  6. Bypass
+  7. Steering
+  8. Aggregate (heatmaps, candidates.csv)
 
 Configuration: edit pipeline/config.py
 
@@ -20,10 +20,8 @@ Outputs per model:
         filtered_datasets.json
         generate_directions/
             mean_diffs.pt
-            pca_dirs.pt
         E1/
-            auroc/mean/   auroc_scores_val.pt, auroc_scores_train.pt
-            auroc/pca/    auroc_scores_val.pt, auroc_scores_train.pt
+            auroc/        auroc_val.pt, auroc_train.pt
             kl/           kl_scores.pt
             candidates.csv
             bypass_completions/
@@ -234,8 +232,8 @@ def run_one(config, model_base=None):
 
     n_layers = model_base.model.config.num_hidden_layers
 
-    # 3. AUROC (both directions)
-    print("\n[Stage 1/4] AUROC (mean + PCA)...")
+    # 3. AUROC
+    print("\n[Stage 1/4] AUROC (mean-diff)...")
     compute_auroc(
         model_base=model_base, directions=directions,
         harmful_val=harmful_val, harmless_val=harmless_val,
@@ -274,7 +272,6 @@ def run_one(config, model_base=None):
         model_base=model_base, mean_diffs=active_dirs, harmless_val=harmless_val,
         alpha=config.steering_alpha, max_new_tokens=config.max_new_tokens,
         batch_size=config.batch_size, artifact_dir=e1_dir, candidate_filter=candidates,
-        method=config.steering_method,
         layer_min=config.layer_min, layer_max=config.layer_max,
     )
 
