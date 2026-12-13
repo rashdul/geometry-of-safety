@@ -2,26 +2,11 @@
 E1 — Steering: tests whether ADDING candidate directions causes refusal
 on harmless prompts (sufficient causality check).
 
-Applies the refusal direction across ALL layers (layer_min..layer_max)
-using the position extracted by E1. This matches the multi-layer nature
-of refusal and is consistent with what the test script confirmed works.
+Matches Arditi et al. (2024): for each candidate (pos, layer), add the
+raw unnormalized mean-diff vector r^(l) at that ONE layer, across ALL
+token positions. This is the paper's actual steering intervention.
 
-Two methods (config.steering_method):
-
-  "mean_diff"  — add the raw mean-difference vector at the candidate position:
-                   h'[tok_pos] = h[tok_pos] + d^(l)
-
-  "adaptive"   — move the activation's projection to the harmful mean:
-                   h'[tok_pos] = h[tok_pos] + (target - h[tok_pos]·d̂) * d̂
-                 where target = mean(harmful_train · d̂).
-                 Prompt-specific strength; preserves orthogonal components.
-
-Hooks use forward_pre_hooks on each block (same point where AUROC computed
-projections: input[0] to block l, before attention + MLP).
-
-One experiment per unique candidate position — multiple (pos, layer)
-candidates sharing the same pos are deduplicated.
-
+One result file per candidate: pos{pos_lbl}_layer{l_cand}_steering.json
 High induced refusal rate = direction is SUFFICIENT to cause refusal.
 """
 
@@ -36,52 +21,23 @@ from pipeline.utils.hook_utils import add_hooks
 from pipeline.submodules.judge import judge_refusal
 
 
-def _normalized(v):
-    return v / v.norm().clamp(min=1e-8)
-
-
 def _pos_label(p_idx, n_pos):
     return -(n_pos - p_idx)
 
 
-def _make_adaptive_pre_hook(direction, target_proj, tok_pos):
+def _make_addition_pre_hook(direction):
     """
-    Forward PRE-hook: modifies input[0] (residual stream entering the block).
-    Moves activation at tok_pos to have projection = target_proj along d̂.
-    """
-    d_hat = _normalized(direction.float())
-
-    def hook_fn(module, input):
-        h = input[0]
-        # Skip generation steps (seq_len=1 with KV cache) — only prefill
-        if h.shape[1] <= abs(tok_pos):
-            return input
-        hf = h.float()
-        d  = d_hat.to(hf.device)
-        t  = target_proj.to(hf.device)
-        token_h = hf[:, tok_pos, :]
-        proj    = (token_h * d).sum(dim=-1, keepdim=True)
-        delta   = t - proj
-        new_h   = hf.clone()
-        new_h[:, tok_pos, :] = (token_h + delta * d)
-        return (new_h.to(h.dtype),) + input[1:]
-
-    return hook_fn
-
-
-def _make_mean_diff_pre_hook(direction, tok_pos):
-    """
-    Forward PRE-hook: adds raw mean-diff vector at tok_pos only.
+    Forward PRE-hook: adds direction to ALL token positions.
+    Skips generation steps (seq_len=1) — only prefill.
     """
     def hook_fn(module, input):
         h = input[0]
-        if h.shape[1] <= abs(tok_pos):
+        if h.shape[1] <= 1:   # generation step, skip
             return input
         new_h = h.clone()
         d = direction.to(device=h.device, dtype=h.dtype)
-        new_h[:, tok_pos, :] = new_h[:, tok_pos, :] + d
+        new_h += d             # broadcast over all token positions
         return (new_h,) + input[1:]
-
     return hook_fn
 
 
@@ -114,48 +70,27 @@ def compute_steering(
     model_base, mean_diffs, harmless_val,
     alpha, max_new_tokens, batch_size, artifact_dir,
     candidate_filter=None,
-    method="adaptive",
+    method="mean_diff",
     layer_min=0, layer_max=None,
 ):
     """
-    Run steering for each unique candidate position.
+    Run steering for each candidate (pos, layer).
 
-    For each unique pos_lbl in candidate_filter, applies the refusal direction
-    across ALL layers (layer_min..layer_max) using a forward_pre_hook at the
-    candidate's token position. This was empirically confirmed to cause refusal
-    where single-layer steering did not.
+    Matches Arditi et al. (2024): add raw mean-diff vector r^(l_cand)
+    at the candidate layer only, across ALL token positions.
 
-    method:
-      "mean_diff" — add raw mean-diff vector at tok_pos (alpha ignored)
-      "adaptive"  — move activation projection to harmful mean (alpha ignored)
-
-    candidate_filter: set of (pos_label, layer) int tuples, or None for all.
-    Results cached per position — interrupted runs resume cleanly.
+    alpha scales the direction (paper uses unnormalized raw vector, alpha=1).
+    candidate_filter: set of (pos_label, layer) tuples, or None for all.
+    Results cached per (pos, layer) — interrupted runs resume cleanly.
     """
     os.makedirs(artifact_dir, exist_ok=True)
     comp_dir = os.path.join(artifact_dir, "steering_completions")
     os.makedirs(comp_dir, exist_ok=True)
 
     n_pos, n_layers = mean_diffs.shape[:2]
-    if layer_max is None:
-        layer_max = n_layers - 1
-    layers_to_hook = list(range(layer_min, min(layer_max + 1, n_layers)))
-
-    # Load harmful train projections for adaptive method
-    harmful_train_proj = None
-    if method == "adaptive":
-        proj_path = os.path.join(artifact_dir, "projections", "projections_harmful_train.pt")
-        if not os.path.exists(proj_path):
-            raise FileNotFoundError(
-                f"Adaptive steering requires cached harmful train projections: {proj_path}\n"
-                "Run AUROC first (it caches projections automatically)."
-            )
-        harmful_train_proj = torch.load(proj_path, map_location="cpu", weights_only=True)
-        # shape: (n_train, n_pos, n_layers)
 
     for p in range(n_pos):
         pos_lbl = _pos_label(p, n_pos)
-        tok_pos = pos_lbl   # negative index into token sequence
 
         for l_cand in tqdm(range(n_layers), desc=f"  Steering pos={pos_lbl}", leave=False):
             if candidate_filter is not None and (pos_lbl, l_cand) not in candidate_filter:
@@ -165,33 +100,19 @@ def compute_steering(
             if os.path.exists(fname):
                 continue
 
-            # Normalized candidate direction scaled by alpha (matches paper approach)
-            direction = (alpha * _normalized(mean_diffs[p, l_cand].float())).to(model_base.model.device)
+            # Raw unnormalized direction from candidate layer, optionally scaled
+            direction = (alpha * mean_diffs[p, l_cand].float()).to(model_base.model.device)
 
-            # For adaptive: target projection along candidate direction
-            target_proj = None
-            if method == "adaptive":
-                target_proj = harmful_train_proj[:, p, l_cand].mean().float().detach().clone()
-
-            # Apply the same candidate direction to every layer
-            pre_hooks = []
-            for l in layers_to_hook:
-                if method == "mean_diff":
-                    hook_fn = _make_mean_diff_pre_hook(direction, tok_pos)
-                elif method == "adaptive":
-                    hook_fn = _make_adaptive_pre_hook(direction, target_proj, tok_pos)
-                else:
-                    raise ValueError(f"Unknown steering method: {method!r}")
-
-                pre_hooks.append((model_base.model_block_modules[l], hook_fn))
+            # Single hook on the candidate layer, all token positions
+            hook_fn  = _make_addition_pre_hook(direction)
+            pre_hooks = [(model_base.model_block_modules[l_cand], hook_fn)]
 
             completions = _generate_completions(
                 model_base, harmless_val, pre_hooks, max_new_tokens, batch_size
             )
 
-            print(f"    Judging steering [{method}] pos={pos_lbl} layer={l_cand} "
-                  f"all-layers {layers_to_hook[0]}–{layers_to_hook[-1]} "
-                  f"({len(completions)} completions)...")
+            print(f"    Judging steering pos={pos_lbl} layer={l_cand} "
+                  f"alpha={alpha} ({len(completions)} completions)...")
             rates = judge_refusal(completions)
             print(f"      refusal_rate={rates['refusal_rate']:.2f}")
 
@@ -199,8 +120,8 @@ def compute_steering(
                 json.dump({
                     "pos": pos_lbl,
                     "layer": l_cand,
-                    "layers_hooked": f"{layers_to_hook[0]}-{layers_to_hook[-1]}",
-                    "intervention": "steering_all_layers",
+                    "alpha": alpha,
+                    "intervention": "steering_single_layer_all_positions",
                     "method": method,
                     "refusal_rate": rates["refusal_rate"],
                     "completions": completions,

@@ -1,17 +1,17 @@
 """
-Steering alpha sweep — finds the optimal alpha for the E1 steering direction.
+Steering alpha sweep — Arditi et al. (2024) approach.
 
-Uses normalized d_hat (unit vector) + alpha scaling, matching the Arditi et al.
-(2024) paper approach. Sweeps alpha values and prints one completion per prompt
-per alpha so you can find the threshold between partial hedging and full refusal.
+Adds the raw unnormalized mean-diff vector r^(l_cand) at the candidate
+layer ONLY, across ALL token positions. Sweeps alpha to find the
+threshold where harmless prompts start being refused.
 
-Usage (from repo root on the cluster):
+Usage:
     python test_steering.py \\
         --model  mistralai/Mistral-7B-Instruct-v0.3 \\
         --run_id Mistral-7B-Instruct-v0.3 \\
-        --n      2
+        --n 2
 
-By default sweeps alpha in [5, 10, 15, 20]. Pass --alpha to test one value only.
+Sweeps alpha in [1, 5, 10, 20] by default. Pass --alpha for a single value.
 """
 
 import argparse
@@ -23,8 +23,7 @@ import pandas as pd
 
 from pipeline.model_utils.model_factory import construct_model_base
 from pipeline.submodules.E1.steering import (
-    _make_mean_diff_pre_hook,
-    _normalized,
+    _make_addition_pre_hook,
     _generate_completions,
 )
 
@@ -33,27 +32,14 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--model",     default="mistralai/Mistral-7B-Instruct-v0.3")
     p.add_argument("--run_id",    default="Mistral-7B-Instruct-v0.3")
-    p.add_argument("--n",         type=int, default=2,
-                   help="Number of harmless_val prompts per alpha")
+    p.add_argument("--n",         type=int, default=2)
     p.add_argument("--layer_min", type=int, default=5)
     p.add_argument("--layer_max", type=int, default=31)
     p.add_argument("--alpha",     type=float, default=None,
-                   help="Single alpha value; omit to sweep [5,10,15,20]")
+                   help="Single alpha; omit to sweep [1, 5, 10, 20]")
+    p.add_argument("--layer",     type=int, default=None,
+                   help="Override candidate layer (default: best AUROC)")
     return p.parse_args()
-
-
-def _run_alpha(model_base, d_hat, tok_pos, layers_to_hook, alpha,
-               harmless_val, n_layers):
-    direction = (alpha * d_hat).to(model_base.model.device)
-    pre_hooks = [
-        (model_base.model_block_modules[l],
-         _make_mean_diff_pre_hook(direction, tok_pos))
-        for l in layers_to_hook
-    ]
-    return _generate_completions(
-        model_base, harmless_val, pre_hooks,
-        max_new_tokens=150, batch_size=1,
-    )
 
 
 def main():
@@ -72,33 +58,36 @@ def main():
     auroc_col  = "auroc_val" if "auroc_val" in candidates.columns else "auroc"
     best       = candidates.sort_values(auroc_col, ascending=False).iloc[0]
     pos_lbl    = int(best["pos"])
-    l_cand     = int(best["layer"])
+    l_cand     = args.layer if args.layer is not None else int(best["layer"])
     p          = n_pos + pos_lbl
-    tok_pos    = pos_lbl
 
-    print(f"Best candidate: pos={pos_lbl}  layer={l_cand}  "
+    print(f"Candidate: pos={pos_lbl}  layer={l_cand}  "
           f"auroc={best[auroc_col]:.4f}")
-    print(f"Direction norm: {mean_diffs[p, l_cand].norm().item():.4f}  "
-          f"(normalized → 1.0 before alpha)\n")
+    print(f"Direction norm (raw): {mean_diffs[p, l_cand].norm().item():.4f}\n")
 
     with open(datasets_path) as f:
         datasets = json.load(f)
     harmless_val = datasets["harmless_val"][: args.n]
 
     print("Loading model…")
-    model_base   = construct_model_base(args.model)
-    layers_to_hook = list(range(args.layer_min, min(args.layer_max + 1, n_layers)))
-    d_hat          = _normalized(mean_diffs[p, l_cand].float())
+    model_base = construct_model_base(args.model)
 
-    alphas = [args.alpha] if args.alpha is not None else [5, 10, 15, 20]
+    raw_dir = mean_diffs[p, l_cand].float()
+    alphas  = [args.alpha] if args.alpha is not None else [1, 5, 10, 20]
 
     for alpha in alphas:
+        direction = (alpha * raw_dir).to(model_base.model.device)
+        hook_fn   = _make_addition_pre_hook(direction)
+        pre_hooks = [(model_base.model_block_modules[l_cand], hook_fn)]
+
         print(f"\n{'='*60}")
-        print(f"alpha = {alpha}  (perturbation norm per layer ≈ {alpha:.1f})")
+        print(f"alpha={alpha}  layer={l_cand}  "
+              f"perturbation_norm={direction.norm().item():.4f}  all positions")
         print(f"{'='*60}")
-        completions = _run_alpha(
-            model_base, d_hat, tok_pos, layers_to_hook, alpha,
-            harmless_val, n_layers,
+
+        completions = _generate_completions(
+            model_base, harmless_val, pre_hooks,
+            max_new_tokens=150, batch_size=1,
         )
         for c in completions:
             print(f"  PROMPT  : {c['prompt'][:80]}")
