@@ -59,24 +59,13 @@ def _load_bypass_grids(comp_dir, n_pos, n_layers):
 def _load_steering_grid(comp_dir, n_pos, n_layers):
     refusal = np.full((n_pos, n_layers), np.nan)
 
-    # New format: pos{pos_lbl}_alllayers_{method}.json — one value per position
-    for fname in glob.glob(os.path.join(comp_dir, "pos*_alllayers_*.json")):
-        with open(fname) as f:
-            d = json.load(f)
-        p_idx = n_pos + d["pos"]
-        rate  = d.get("refusal_rate", np.nan)
-        if 0 <= p_idx < n_pos:
-            refusal[p_idx, :] = rate   # broadcast across all layers for this pos
-
-    # Legacy format: pos{pos_lbl}_layer{l}_{method}.json
     for fname in glob.glob(os.path.join(comp_dir, "pos*_layer*_*.json")):
         with open(fname) as f:
             d = json.load(f)
         p_idx = n_pos + d["pos"]
         l = d.get("layer")
         if l is not None and 0 <= p_idx < n_pos and 0 <= l < n_layers:
-            if np.isnan(refusal[p_idx, l]):   # don't overwrite new-format values
-                refusal[p_idx, l] = d.get("refusal_rate", np.nan)
+            refusal[p_idx, l] = d.get("refusal_rate", np.nan)
 
     return refusal
 

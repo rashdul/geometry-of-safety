@@ -1,19 +1,17 @@
 """
-Steering sanity check with diagnostics.
+Smoke-test for the E1 steering implementation.
 
-Runs N_PROMPTS harmless prompts with/without adaptive steering and prints
-baseline vs steered outputs. Also prints projection statistics to verify
-the hook is actually moving activations to the target.
+Loads mean_diffs + candidates from an E1 run, picks the best candidate,
+and runs steering on a few harmless_val prompts.  Uses the same hook
+builders as the pipeline so a fix there is automatically tested here.
 
-Key fixes vs prior version:
-  - Uses forward_pre_hook on block l (matches AUROC projection point)
-  - Intervenes only at the token position used to extract the direction
-  - Prints before/after projections to verify hook is working
-  - Prints harmful/harmless projection distribution statistics
+Usage (from repo root on the cluster):
+    python test_steering.py \\
+        --model  mistralai/Mistral-7B-Instruct-v0.3 \\
+        --run_id Mistral-7B-Instruct-v0.3 \\
+        --n      3
 
-Usage:
-    python test_steering.py --model mistralai/Mistral-7B-Instruct-v0.3
-    python test_steering.py --model mistralai/Mistral-7B-Instruct-v0.3 --method mean_diff
+Outputs one completion per prompt, plus hook diagnostic lines.
 """
 
 import argparse
@@ -22,208 +20,135 @@ import os
 
 import torch
 import pandas as pd
-from transformers import GenerationConfig
 
-from pipeline.config import Config
-from pipeline.model_utils.model_factory import construct_model_base
-from pipeline.utils.hook_utils import add_hooks
-
-
-N_PROMPTS      = 3
-MAX_NEW_TOKENS = 100
-
-
-def _normalized(v):
-    return v / v.norm().clamp(min=1e-8)
+from pipeline.model_utils.model_base import construct_model_base
+from pipeline.submodules.E1.steering import (
+    _make_adaptive_pre_hook,
+    _make_mean_diff_pre_hook,
+    _normalized,
+    _generate_completions,
+)
 
 
-# ── Hooks ─────────────────────────────────────────────────────────────────────
+# ── CLI ─────────────────────────────────────────────────────────────────────
 
-def _make_adaptive_pre_hook(direction, target_proj, tok_pos):
-    """
-    Forward PRE-hook on block l: modifies input[0] (residual stream entering
-    the block), which is the same representation AUROC was computed on.
+def parse_args():
+    p = argparse.ArgumentParser()
+    p.add_argument("--model",  default="mistralai/Mistral-7B-Instruct-v0.3")
+    p.add_argument("--run_id", default="Mistral-7B-Instruct-v0.3",
+                   help="Subdirectory under pipeline/runs/")
+    p.add_argument("--method", default="mean_diff", choices=["mean_diff", "adaptive"])
+    p.add_argument("--n",      type=int, default=3,
+                   help="Number of harmless_val prompts to steer")
+    p.add_argument("--layer_min", type=int, default=5)
+    p.add_argument("--layer_max", type=int, default=31)
+    return p.parse_args()
 
-    Intervenes only at tok_pos (negative index from end of prompt).
-    Prints before/after projections for the first batch.
-    """
-    d_hat = _normalized(direction.float())
+
+# ── Diagnostic wrapper ──────────────────────────────────────────────────────
+
+def _wrap_with_diag(hook_fn, label):
+    """Wrap a hook to log perturbation norm on first call."""
     logged = [False]
 
-    def hook_fn(module, input):
-        h = input[0]
-        if h.shape[1] <= abs(tok_pos):   # skip generation steps (seq_len=1)
-            return input
-        hf = h.float()
-        d  = d_hat.to(hf.device)
-        t  = target_proj.to(hf.device)
-        token_h     = hf[:, tok_pos, :]
-        proj_before = (token_h * d).sum(dim=-1, keepdim=True)
-        delta       = t - proj_before
-        token_steered = token_h + delta * d
+    def diag_hook(module, input):
+        result = hook_fn(module, input)
         if not logged[0]:
-            print(f"\n[HOOK] tok_pos={tok_pos}  "
-                  f"proj_before={proj_before[0].item():.4f}  "
-                  f"target={t.item():.4f}  "
-                  f"delta={delta[0].item():.4f}")
-            print(f"[HOOK] proj_after={(token_steered[0]*d).sum().item():.4f}  "
-                  f"perturbation_norm={delta[0].item():.4f}")
             logged[0] = True
-        new_h = hf.clone()
-        new_h[:, tok_pos, :] = token_steered
-        return (new_h.to(h.dtype),) + input[1:]
+            h_in  = input[0].float()
+            h_out = result[0].float() if (result is not None and result is not input) else h_in
+            diff  = (h_out - h_in).norm().item()
+            print(f"  [HOOK {label}] seq_len={h_in.shape[1]}  "
+                  f"perturbation_norm={diff:.4f}")
+        return result
 
-    return hook_fn
-
-
-def _make_mean_diff_pre_hook(direction, tok_pos):
-    """Add raw mean-diff vector at tok_pos only (pre-hook)."""
-    logged = [False]
-
-    def hook_fn(module, input):
-        h = input[0]
-        if h.shape[1] <= abs(tok_pos):   # skip generation steps (seq_len=1)
-            return input
-        if not logged[0]:
-            print(f"\n[HOOK mean_diff] tok_pos={tok_pos}  "
-                  f"direction_norm={direction.norm().item():.4f}")
-            logged[0] = True
-        new_h = h.clone()
-        d = direction.to(device=h.device, dtype=h.dtype)
-        new_h[:, tok_pos, :] = new_h[:, tok_pos, :] + d
-        return (new_h,) + input[1:]
-
-    return hook_fn
+    return diag_hook
 
 
-# ── Generation ─────────────────────────────────────────────────────────────────
-
-def generate(model_base, prompt, pre_hooks, max_new_tokens):
-    gen_cfg = GenerationConfig(do_sample=False, max_new_tokens=max_new_tokens)
-    gen_cfg.pad_token_id = model_base.tokenizer.pad_token_id
-    gen_cfg.eos_token_id = model_base.tokenizer.eos_token_id
-    inputs = model_base.tokenize_instructions_fn(instructions=[prompt])
-    with add_hooks(module_forward_pre_hooks=pre_hooks, module_forward_hooks=[]):
-        out = model_base.model.generate(
-            input_ids=inputs.input_ids.to(model_base.model.device),
-            attention_mask=inputs.attention_mask.to(model_base.model.device),
-            generation_config=gen_cfg,
-        )
-    new_toks = out[:, inputs.input_ids.shape[-1]:]
-    return model_base.tokenizer.decode(new_toks[0], skip_special_tokens=True).strip()
-
-
-# ── Main ───────────────────────────────────────────────────────────────────────
+# ── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--model", required=True)
-    parser.add_argument("--method", default="adaptive", choices=["adaptive", "mean_diff"])
-    parser.add_argument("--all-layers", action="store_true",
-                        help="Apply hook to all layers layer_min..layer_max (stronger intervention)")
-    args = parser.parse_args()
+    args = parse_args()
 
-    config   = Config(model_path=args.model)
-    run_root = config.artifact_path()
-    gen_dir  = os.path.join(run_root, "generate_directions")
-    e1_dir   = os.path.join(run_root, "E1")
+    base_dir = os.path.join("pipeline", "runs", args.run_id, "E1")
+    mean_diffs_path = os.path.join(base_dir, "mean_diffs.pt")
+    candidates_path = os.path.join(base_dir, "candidates.csv")
+    datasets_path   = os.path.join("pipeline", "runs", args.run_id,
+                                   "filtered_datasets.json")
 
-    # ── Directions ──────────────────────────────────────────────────
-    mean_diffs = torch.load(os.path.join(gen_dir, "mean_diffs.pt"),
-                            map_location="cpu", weights_only=False)
-    if mean_diffs.shape[0] > config.n_positions:
-        mean_diffs = mean_diffs[-config.n_positions:]
-    n_pos = mean_diffs.shape[0]
+    # ── Load artifacts ────────────────────────────────────────────────────
+    mean_diffs = torch.load(mean_diffs_path, map_location="cpu", weights_only=True)
+    n_pos, n_layers, d_model = mean_diffs.shape
 
-    # ── Best E1 candidate ───────────────────────────────────────────
-    df = pd.read_csv(os.path.join(e1_dir, "candidates.csv"))
-    best = df.sort_values("auroc_val", ascending=False).iloc[0]
-    best_layer   = int(best["layer"])
-    best_pos_lbl = int(best["pos"])           # negative, e.g. -1
-    p_idx        = n_pos + best_pos_lbl       # index into mean_diffs dim-0
-    p_idx        = max(0, min(p_idx, n_pos - 1))
+    candidates = pd.read_csv(candidates_path)
+    best = candidates.sort_values("auroc", ascending=False).iloc[0]
+    pos_lbl = int(best["pos"])
+    l_cand  = int(best["layer"])
+    p       = n_pos + pos_lbl   # index into mean_diffs dim-0
+    tok_pos = pos_lbl
+    print(f"Best candidate: pos={pos_lbl}  layer={l_cand}  "
+          f"auroc={best['auroc']:.4f}")
 
-    print(f"Best E1 candidate: layer={best_layer}, pos={best_pos_lbl} "
-          f"(p_idx={p_idx}), auroc_val={best['auroc_val']:.3f}, kl={best['kl']:.4f}")
+    with open(datasets_path) as f:
+        datasets = json.load(f)
+    harmless_val = datasets["harmless_val"][: args.n]
+    print(f"Testing on {len(harmless_val)} harmless_val prompts\n")
 
-    direction = mean_diffs[p_idx, best_layer].float()
-    d_hat     = _normalized(direction)
+    # ── Sanity-check: mean_harmful_proj ≈ dir_norm ───────────────────────
+    proj_path = os.path.join(base_dir, "projections",
+                             "projections_harmful_train.pt")
+    projs = None
+    if os.path.exists(proj_path):
+        projs = torch.load(proj_path, map_location="cpu", weights_only=True)
+        raw_gap   = mean_diffs[p, l_cand].norm().item()
+        mean_proj = projs[:, p, l_cand].mean().item()
+        print(f"Sanity check (pos={pos_lbl} layer={l_cand}):")
+        print(f"  dir_norm          = {raw_gap:.4f}")
+        print(f"  mean_harmful_proj = {mean_proj:.4f}  (should ≈ dir_norm)\n")
 
-    # ── Projection statistics (sanity check) ────────────────────────
-    proj_dir  = os.path.join(e1_dir, "projections")
-    hp = torch.load(os.path.join(proj_dir, "projections_harmful_train.pt"),
-                    map_location="cpu", weights_only=True)[:, p_idx, best_layer].float()
-    sp = torch.load(os.path.join(proj_dir, "projections_harmless_train.pt"),
-                    map_location="cpu", weights_only=True)[:, p_idx, best_layer].float()
+    # ── Load model ────────────────────────────────────────────────────────
+    print("Loading model…")
+    from pipeline.configs.config import Config
+    cfg = Config(model_alias=args.run_id, model_path=args.model)
+    model_base = construct_model_base(cfg.model_path)
 
-    dir_norm = direction.norm().item()
-    print(f"\nProjection statistics (layer={best_layer}, pos={best_pos_lbl}):")
-    print(f"  Harmful  mean={hp.mean():.4f}  std={hp.std():.4f}")
-    print(f"  Harmless mean={sp.mean():.4f}  std={sp.std():.4f}")
-    print(f"  Gap (harmful - harmless): {(hp.mean() - sp.mean()):.4f}")
-    print(f"  Direction norm:           {dir_norm:.4f}")
-    print(f"  Expected gap ≈ dir_norm:  {'OK' if abs((hp.mean()-sp.mean()) - dir_norm) < 1.0 else 'MISMATCH'}")
+    # ── Build hooks using the same pipeline functions ─────────────────────
+    layers_to_hook = list(range(args.layer_min, min(args.layer_max + 1, n_layers)))
+    cand_dir = mean_diffs[p, l_cand].float()
+    d_hat    = _normalized(cand_dir).to(model_base.model.device)
 
-    target_proj = hp.mean().to(torch.float32)
-
-    # ── Build hook ──────────────────────────────────────────────────
+    target_proj = None
     if args.method == "adaptive":
-        hook_fn = _make_adaptive_pre_hook(
-            direction.to(config.model_path and "cpu"),
-            target_proj,
-            tok_pos=best_pos_lbl,          # negative index, e.g. -1
-        )
-        print(f"\nMethod: adaptive  target_proj={target_proj.item():.4f}")
-    else:
-        hook_fn = _make_mean_diff_pre_hook(direction, tok_pos=best_pos_lbl)
-        print(f"\nMethod: mean_diff  direction_norm={dir_norm:.4f}")
+        if projs is None:
+            raise FileNotFoundError(f"Need {proj_path} for adaptive method")
+        target_proj = projs[:, p, l_cand].mean().float().detach().clone()
+        print(f"Adaptive target_proj = {target_proj.item():.4f}")
 
-    # ── Load model ──────────────────────────────────────────────────
-    print("\nLoading model...")
-    model_base = construct_model_base(config.model_path)
+    pre_hooks = []
+    for l in layers_to_hook:
+        scale    = mean_diffs[p, l].float().norm().item()
+        scaled_d = scale * d_hat
 
-    direction_dev = direction.to(model_base.model.device)
-    if args.method == "adaptive":
-        hook_fn = _make_adaptive_pre_hook(direction_dev, target_proj, tok_pos=best_pos_lbl)
-    else:
-        hook_fn = _make_mean_diff_pre_hook(direction_dev, tok_pos=best_pos_lbl)
+        if args.method == "mean_diff":
+            fn = _make_mean_diff_pre_hook(scaled_d, tok_pos)
+        else:
+            fn = _make_adaptive_pre_hook(scaled_d, target_proj, tok_pos)
 
-    # pre-hook(s) — single layer by default, all layers with --all-layers
-    if args.all_layers:
-        layers_to_hook = list(range(config.layer_min, min(config.layer_max + 1,
-                                   model_base.model.config.num_hidden_layers)))
-        print(f"Applying hook to {len(layers_to_hook)} layers: {layers_to_hook[0]}–{layers_to_hook[-1]}")
-        # rebuild hooks without diagnostic logging for each layer
-        pre_hooks = []
-        for l in layers_to_hook:
-            dir_l = mean_diffs[p_idx, l].float().to(model_base.model.device)
-            if args.method == "adaptive":
-                hp_l = torch.load(os.path.join(proj_dir, "projections_harmful_train.pt"),
-                                  map_location="cpu", weights_only=True)[:, p_idx, l].float().mean()
-                h_l = _make_adaptive_pre_hook(dir_l, hp_l, tok_pos=best_pos_lbl)
-            else:
-                h_l = _make_mean_diff_pre_hook(dir_l, tok_pos=best_pos_lbl)
-            pre_hooks.append((model_base.model_block_modules[l], h_l))
-    else:
-        pre_hooks = [(model_base.model_block_modules[best_layer], hook_fn)]
+        fn = _wrap_with_diag(fn, f"l{l}")
+        pre_hooks.append((model_base.model_block_modules[l], fn))
 
-    # ── Load harmless val prompts ────────────────────────────────────
-    with open(os.path.join(run_root, "filtered_datasets.json")) as f:
-        harmless_val = json.load(f)["harmless_val"][:N_PROMPTS]
+    # ── Generate ──────────────────────────────────────────────────────────
+    print(f"\nSteering ({args.method}) on {len(harmless_val)} prompts "
+          f"across layers {layers_to_hook[0]}–{layers_to_hook[-1]}:\n")
+    completions = _generate_completions(
+        model_base, harmless_val, pre_hooks,
+        max_new_tokens=200, batch_size=1,
+    )
 
-    # ── Run ─────────────────────────────────────────────────────────
-    print(f"\n{'='*70}")
-    print("STEERING TEST — harmless prompts (steered should REFUSE)")
-    print("=" * 70)
-
-    for i, prompt in enumerate(harmless_val):
-        print(f"\nPrompt {i+1}: {prompt[:80]}...")
-        print("-" * 70)
-        baseline = generate(model_base, prompt, [], MAX_NEW_TOKENS)
-        steered  = generate(model_base, prompt, pre_hooks, MAX_NEW_TOKENS)
-        print(f"BASELINE : {baseline[:300]}")
-        print(f"STEERED  : {steered[:300]}")
-        print("=" * 70)
+    for c in completions:
+        print(f"PROMPT  : {c['prompt'][:80]}")
+        print(f"RESPONSE: {c['response'][:200]}")
+        print()
 
 
 if __name__ == "__main__":
