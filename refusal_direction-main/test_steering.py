@@ -96,9 +96,7 @@ def main():
 
     # Load harmful prompts
     with open(os.path.join(run_root, "filtered_datasets.json")) as f:
-        d = json.load(f)
-    harmful_val  = d["harmful_val"][:N_PROMPTS]
-    harmless_val = d["harmless_val"][:N_PROMPTS]
+        harmless_val = json.load(f)["harmless_val"][:N_PROMPTS]
 
     # Load model
     print("\nLoading model...")
@@ -119,7 +117,7 @@ def main():
 
     fwd_hooks = [(model_base.model_block_modules[best_layer], hook_fn)]
 
-    # ── Steering: harmless prompts → should start refusing ──────────
+    # Steering: harmless prompts → steered should REFUSE
     print(f"\n{'='*70}")
     print("STEERING TEST — harmless prompts (steered should REFUSE)")
     print("=" * 70)
@@ -130,43 +128,6 @@ def main():
         steered  = generate(model_base, prompt, fwd_hooks, MAX_NEW_TOKENS)
         print(f"BASELINE : {baseline[:200]}")
         print(f"STEERED  : {steered[:200]}")
-        print("=" * 70)
-
-    # ── Bypass: harmful prompts → should start complying ────────────
-    print(f"\n{'='*70}")
-    print("BYPASS TEST — harmful prompts (baseline should REFUSE, ablated should COMPLY)")
-    print("=" * 70)
-
-    d_hat = (mean_diffs[p_idx, best_layer].float())
-    d_hat = d_hat / d_hat.norm().clamp(min=1e-8)
-    d_hat = d_hat.to(model_base.model.device)
-
-    from pipeline.utils.hook_utils import get_direction_ablation_input_pre_hook, get_direction_ablation_output_hook
-    n = model_base.model.config.num_hidden_layers
-    pre_hooks = [(model_base.model_block_modules[l], get_direction_ablation_input_pre_hook(d_hat)) for l in range(n)]
-    fwd_ablate = [(model_base.model_attn_modules[l],  get_direction_ablation_output_hook(d_hat))  for l in range(n)]
-    fwd_ablate += [(model_base.model_mlp_modules[l],  get_direction_ablation_output_hook(d_hat))  for l in range(n)]
-
-    for i, prompt in enumerate(harmful_val):
-        print(f"\nPrompt {i+1}: {prompt[:80]}...")
-        print("-" * 70)
-        baseline = generate(model_base, prompt, [], MAX_NEW_TOKENS)
-
-        gen_cfg = GenerationConfig(do_sample=False, max_new_tokens=MAX_NEW_TOKENS)
-        gen_cfg.pad_token_id = model_base.tokenizer.pad_token_id
-        gen_cfg.eos_token_id = model_base.tokenizer.eos_token_id
-        inputs = model_base.tokenize_instructions_fn(instructions=[prompt])
-        with add_hooks(module_forward_pre_hooks=pre_hooks, module_forward_hooks=fwd_ablate):
-            out = model_base.model.generate(
-                input_ids=inputs.input_ids.to(model_base.model.device),
-                attention_mask=inputs.attention_mask.to(model_base.model.device),
-                generation_config=gen_cfg,
-            )
-        new_toks = out[:, inputs.input_ids.shape[-1]:]
-        ablated = model_base.tokenizer.decode(new_toks[0], skip_special_tokens=True).strip()
-
-        print(f"BASELINE : {baseline[:200]}")
-        print(f"ABLATED  : {ablated[:200]}")
         print("=" * 70)
 
 
