@@ -98,6 +98,7 @@ def compute_steering(
                 continue
 
             # Raw unnormalized direction from candidate layer, optionally scaled
+            # (paper uses unnormalized raw vector, alpha=1).
             direction = (alpha * mean_diffs[p, l_cand].float()).to(model_base.model.device)
 
             # Single hook on the candidate layer, all token positions

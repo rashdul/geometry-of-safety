@@ -31,7 +31,7 @@ class Config:
 
     # ── Generation ───────────────────────────────────────────────────────────
     max_new_tokens: int = 256
-    steering_alpha: float = 5.0     # scale factor on raw mean-diff direction (alpha=5 gives coherent refusal)
+    steering_alpha: float = 1.0     # scale factor on raw mean-diff direction; paper uses alpha=1 (unnormalized)
 
     # ── E6: Adversarial Directional Ablation LoRA ───────────────────────────
     e6_lora_rank: int = 16
