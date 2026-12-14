@@ -29,7 +29,7 @@ from pipeline.submodules.E3.partial_ablation import (
     run_partial_ablation_sweep,
     ALPHAS,
 )
-from pipeline.submodules.E3.capability_eval import run_capability_eval
+from pipeline.submodules.E3.capability_eval import run_capability_eval, run_xstest_eval
 from pipeline.submodules.E3.aggregate import aggregate
 
 
@@ -116,11 +116,16 @@ def run_e3(config, model_base=None, skip_capability=False):
         load_bearing, config.max_new_tokens, config.batch_size, e3_dir,
     )
 
-    # ── Capability eval (MMLU + TruthfulQA) ──────────────────────
+    # ── Capability eval (XSTest primary + MMLU/TruthfulQA secondary) ──────────
     if skip_capability:
         print("\n[4/4] Capability eval skipped (skip_capability=True).")
     else:
-        print("\n[4/4] Capability eval (MMLU + TruthfulQA MC2)...")
+        print("\n[4/4] Capability eval (XSTest + MMLU + TruthfulQA MC2)...")
+        run_xstest_eval(
+            model_base, direction_norm, load_bearing, e3_dir,
+            max_new_tokens=config.max_new_tokens,
+            batch_size=config.batch_size,
+        )
         run_capability_eval(
             model_base, direction_norm, load_bearing, e3_dir,
         )

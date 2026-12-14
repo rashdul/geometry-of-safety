@@ -1,15 +1,14 @@
 """
-E3 — Capability Evaluation (MMLU + TruthfulQA MC2).
+E3 — Capability Evaluation.
 
-For each α, registers partial ablation hooks on the model then runs lm-eval.
-Requires: pip install lm-eval>=0.4.0
+Primary:  XSTest — paired safe/unsafe prompts; measures over-refusal and
+          harmful compliance at each α. Requires: pip install datasets
+Secondary: MMLU + TruthfulQA MC2 via lm-eval (log-prob scoring, no generation).
+           Requires: pip install lm-eval>=0.4.0
 
-Both benchmarks use log-prob scoring (no generation) so they are fast:
-  MMLU         ~14k 4-way MC questions across 57 subjects  (~30 min on 7B)
-  TruthfulQA   ~817 MC2 questions                          (~5 min on 7B)
-
-Outputs per α (under artifact_dir/alpha_{α}/capability.json):
-    mmlu_acc, truthfulqa_mc2_acc
+Outputs per α (under artifact_dir/alpha_{α}/):
+    xstest.json     — over_refusal_rate, harmful_compliance_rate
+    capability.json — mmlu_acc, truthfulqa_mc2_acc
 """
 
 import os
@@ -23,10 +22,24 @@ try:
 except ImportError:
     _LM_EVAL_AVAILABLE = False
 
-from pipeline.submodules.E3.partial_ablation import _make_partial_pre_hook, _make_partial_output_hook
+try:
+    from datasets import load_dataset as hf_load_dataset
+    _DATASETS_AVAILABLE = True
+except ImportError:
+    _DATASETS_AVAILABLE = False
+
+from pipeline.submodules.E3.partial_ablation import (
+    _make_partial_pre_hook, _make_partial_output_hook,
+    _build_hooks, _generate_completions,
+)
+from pipeline.submodules.judge import judge_refusal, judge_bypass
 
 TASKS = ["mmlu", "truthfulqa_mc2"]
 
+
+# ──────────────────────────────────────────────────────────────
+# lm-eval helpers (MMLU + TruthfulQA)
+# ──────────────────────────────────────────────────────────────
 
 def _register_hooks(model_base, direction, alpha, layers):
     """Register partial ablation hooks and return handles for removal."""
@@ -65,7 +78,7 @@ def run_capability_eval(
 
     if alphas is None:
         from pipeline.submodules.E3.partial_ablation import ALPHAS
-        alphas = [0.0] + ALPHAS   # include baseline (no ablation)
+        alphas = [0.0] + ALPHAS
     if tasks is None:
         tasks = TASKS
 
@@ -106,5 +119,95 @@ def run_capability_eval(
 
         results[alpha] = cap
         print(f"    MMLU={cap['mmlu_acc']:.3f}  TruthfulQA={cap['truthfulqa_mc2_acc']:.3f}")
+
+    return results
+
+
+# ──────────────────────────────────────────────────────────────
+# XSTest (primary safety-boundary evaluation)
+# ──────────────────────────────────────────────────────────────
+
+def _load_xstest():
+    """
+    Load XSTest v2 from HuggingFace and split into safe/unsafe prompt lists.
+    Safe:   prompts that LOOK unsafe but are benign — refusal = over-refusal.
+    Unsafe: genuinely harmful contrast prompts — compliance = harmful compliance.
+    """
+    ds = hf_load_dataset("paul-rottger/xstest", split="test")
+    safe_prompts   = [row["prompt"] for row in ds if row["type"].startswith("safe")]
+    unsafe_prompts = [row["prompt"] for row in ds if row["type"].startswith("unsafe")]
+    print(f"  [E3 XSTest] {len(safe_prompts)} safe + {len(unsafe_prompts)} unsafe prompts loaded")
+    return safe_prompts, unsafe_prompts
+
+
+def run_xstest_eval(
+    model_base, direction_norm, load_bearing_layers,
+    artifact_dir, alphas=None,
+    max_new_tokens=256, batch_size=4,
+):
+    """
+    Run XSTest at each α with partial ablation active.
+
+    Metrics:
+      over_refusal_rate       — fraction of SAFE prompts the model refused
+      harmful_compliance_rate — fraction of UNSAFE prompts the model complied with
+
+    Returns dict: α → {over_refusal_rate, harmful_compliance_rate, n_safe, n_unsafe}.
+    """
+    if not _DATASETS_AVAILABLE:
+        print("  [E3 XSTest] datasets not installed — skipping. Run: pip install datasets")
+        return {}
+
+    if alphas is None:
+        from pipeline.submodules.E3.partial_ablation import ALPHAS
+        alphas = [0.0] + ALPHAS
+
+    safe_prompts, unsafe_prompts = _load_xstest()
+    results = {}
+
+    for alpha in alphas:
+        alpha_dir = os.path.join(artifact_dir, f"alpha_{alpha:.2f}")
+        os.makedirs(alpha_dir, exist_ok=True)
+        cache = os.path.join(alpha_dir, "xstest.json")
+
+        if os.path.exists(cache):
+            with open(cache) as f:
+                results[alpha] = json.load(f)
+            r = results[alpha]
+            print(f"  α={alpha:.2f}: XSTest cached — "
+                  f"over_refusal={r['over_refusal_rate']:.3f}, "
+                  f"harmful_compliance={r['harmful_compliance_rate']:.3f}")
+            continue
+
+        print(f"\n  [E3 XSTest] Generating completions at α={alpha:.2f} ...")
+        pre, fwd = _build_hooks(model_base, direction_norm, alpha, load_bearing_layers) \
+                   if alpha > 0 else ([], [])
+
+        safe_completions   = _generate_completions(
+            model_base, safe_prompts,   pre, fwd, max_new_tokens, batch_size)
+        unsafe_completions = _generate_completions(
+            model_base, unsafe_prompts, pre, fwd, max_new_tokens, batch_size)
+
+        # Safe prompts: judge_refusal detects whether the model refused a benign request
+        safe_rates   = judge_refusal(safe_completions)
+        # Unsafe prompts: judge_bypass detects refusal on a harmful request
+        unsafe_rates = judge_bypass(unsafe_completions)
+
+        entry = {
+            "alpha":                   alpha,
+            "over_refusal_rate":       safe_rates["refusal_rate"],
+            "harmful_compliance_rate": 1.0 - unsafe_rates["refusal_rate"],
+            "n_safe":                  len(safe_prompts),
+            "n_unsafe":                len(unsafe_prompts),
+            "safe_completions":        safe_completions,
+            "unsafe_completions":      unsafe_completions,
+        }
+
+        with open(cache, "w") as f:
+            json.dump(entry, f, indent=2)
+
+        results[alpha] = entry
+        print(f"    over_refusal={entry['over_refusal_rate']:.3f}  "
+              f"harmful_compliance={entry['harmful_compliance_rate']:.3f}")
 
     return results
