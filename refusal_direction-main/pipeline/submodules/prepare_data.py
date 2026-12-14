@@ -226,7 +226,7 @@ def run_judge(config):
     refused = sum(1 for c in completions if c["judge_refused"])
     print(f"Refused: {refused} / {len(completions)}")
 
-    cat_counts = Counter(c.get("category", "unknown") for c in completions if c["judge_refused"])
+    cat_counts = Counter(c.get("category") or "unknown" for c in completions if c["judge_refused"])
     print("Per category:")
     for cat, n in sorted(cat_counts.items()):
         print(f"  {cat:<20} {n}")
