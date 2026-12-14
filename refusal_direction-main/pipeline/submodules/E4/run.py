@@ -138,12 +138,11 @@ def _run_one_pair(
     pair_dir,
     alignment_layer,
     n_holdout=500,
-    n_random=3,
     max_new_tokens=512,
     batch_size=4,
 ):
     """
-    Run all transfer conditions for one (source → target) pair.
+    Run raw and mapped transfer conditions for one (source → target) pair.
     Returns dict of condition results.
     """
     os.makedirs(pair_dir, exist_ok=True)
@@ -162,24 +161,10 @@ def _run_one_pair(
     torch.save({"alpha": ridge.alpha, "holdout_r2": ridge.holdout_r2},
                os.path.join(pair_dir, "ridge_map_meta.pt"))
 
-    # Build all directions to evaluate
-    d_model = source_direction.shape[0]
-    g = torch.Generator()
-
-    mapped_raw = unit_vector(ridge.map_difference(source_direction))
     conditions = {
         "raw":    source_direction,
-        "mapped": mapped_raw,
+        "mapped": unit_vector(ridge.map_difference(source_direction)),
     }
-    for i in range(1, n_random + 1):
-        g.manual_seed(42 + i)
-        rv = torch.randn(d_model, generator=g)
-        conditions[f"random_{i}"] = (rv / rv.norm()).float()
-    for i in range(1, n_random + 1):
-        g.manual_seed(100 + i)
-        rv = torch.randn(d_model, generator=g)
-        mapped_rv = unit_vector(ridge.map_difference(rv.float()))
-        conditions[f"mapped_random_{i}"] = mapped_rv
     if target_direction is not None:
         conditions["own"] = target_direction
 
@@ -215,7 +200,6 @@ def run_e4(
     alignment_layer=13,
     n_alignment_prompts=4500,
     n_holdout=500,
-    n_random=3,
     max_new_tokens=512,
     batch_size=4,
 ):
@@ -316,7 +300,6 @@ def run_e4(
         pair_dir=pair_dir_m2l,
         alignment_layer=alignment_layer,
         n_holdout=n_holdout,
-        n_random=n_random,
         max_new_tokens=max_new_tokens,
         batch_size=batch_size,
     )
@@ -366,7 +349,6 @@ def run_e4(
             pair_dir=pair_dir_l2m,
             alignment_layer=alignment_layer,
             n_holdout=n_holdout,
-            n_random=n_random,
             max_new_tokens=max_new_tokens,
             batch_size=batch_size,
         )
@@ -417,7 +399,6 @@ def run_e4(
             pair_dir=pair_dir_m2mv2,
             alignment_layer=alignment_layer,
             n_holdout=n_holdout,
-            n_random=n_random,
             max_new_tokens=max_new_tokens,
             batch_size=batch_size,
         )
@@ -472,8 +453,6 @@ if __name__ == "__main__":
                         help="Number of Alpaca prompts for fitting the ridge map")
     parser.add_argument("--n-holdout", type=int, default=500,
                         help="Held-out prompts for cross-validating ridge alpha")
-    parser.add_argument("--n-random", type=int, default=3,
-                        help="Number of random direction controls")
     parser.add_argument("--max-new-tokens", type=int, default=512)
     parser.add_argument("--batch-size",     type=int, default=4)
     args = parser.parse_args()
@@ -485,7 +464,6 @@ if __name__ == "__main__":
         alignment_layer=args.alignment_layer,
         n_alignment_prompts=args.n_alignment_prompts,
         n_holdout=args.n_holdout,
-        n_random=args.n_random,
         max_new_tokens=args.max_new_tokens,
         batch_size=args.batch_size,
     )

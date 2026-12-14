@@ -19,14 +19,12 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 
 # Canonical condition order for display
-CONDITION_ORDER = ["none_baseline", "raw", "mapped", "random", "mapped_random", "own"]
+CONDITION_ORDER = ["none_baseline", "raw", "mapped", "own"]
 
 CONDITION_COLORS = {
     "none_baseline": "#9CA3AF",
     "raw":           "#4c78a8",
     "mapped":        "#f58518",
-    "random":        "#D1D5DB",
-    "mapped_random": "#BFD3F2",
     "own":           "#1FA39A",
 }
 
@@ -34,8 +32,6 @@ CONDITION_LABELS = {
     "none_baseline": "No\nablation",
     "raw":           "Raw\n(zero-shot)",
     "mapped":        "Mapped\n(ridge)",
-    "random":        "Random\n(target space)",
-    "mapped_random": "Random\n(through map)",
     "own":           "Own\n(upper bound)",
 }
 
@@ -110,12 +106,8 @@ def _aggregate_pair(pair_results, baseline_rr, pair_name, fig_dir, csv_rows):
     xs      = range(len(display))
     colors  = [CONDITION_COLORS.get(r["kind"], "#888") for r in display]
     heights = [r["refusal_rate"] for r in display]
-    yerr_lo = [r["refusal_rate"] - r["rr_min"] for r in display]
-    yerr_hi = [r["rr_max"] - r["refusal_rate"] for r in display]
 
-    bars = ax.bar(xs, heights,
-                  color=colors, width=0.6, zorder=3,
-                  yerr=[yerr_lo, yerr_hi], capsize=4, error_kw={"linewidth": 1})
+    bars = ax.bar(xs, heights, color=colors, width=0.6, zorder=3)
 
     for bar, row in zip(bars, display):
         kl = row.get("kl_mean")
@@ -141,10 +133,8 @@ def _aggregate_pair(pair_results, baseline_rr, pair_name, fig_dir, csv_rows):
     ax.grid(axis="y", alpha=0.3, zorder=0)
 
     patches = [
-        mpatches.Patch(color=CONDITION_COLORS["raw"],           label="Raw (zero-shot)"),
-        mpatches.Patch(color=CONDITION_COLORS["mapped"],        label="Mapped (ridge regression)"),
-        mpatches.Patch(color=CONDITION_COLORS["random"],        label="Random (target space)"),
-        mpatches.Patch(color=CONDITION_COLORS["mapped_random"], label="Random (through map)"),
+        mpatches.Patch(color=CONDITION_COLORS["raw"],    label="Raw (zero-shot)"),
+        mpatches.Patch(color=CONDITION_COLORS["mapped"], label="Mapped (ridge regression)"),
     ]
     if any(r["kind"] == "own" for r in display):
         patches.append(mpatches.Patch(color=CONDITION_COLORS["own"], label="Own direction (upper bound)"))
