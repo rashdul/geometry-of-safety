@@ -427,13 +427,8 @@ def prepare(config, model_base=None):
 
     _prepare_harmful_dynamic(config, model_base=model_base)
 
-    # Count refused harmful so harmless generation is capped to match
-    harmful_path = os.path.join(model_dir, "harmful_consolidated_completions.json")
-    with open(harmful_path) as f:
-        harmful_data = json.load(f)
-    n_refused = sum(1 for c in harmful_data if c.get("judge_refused"))
-
-    run_completions(config, split="harmless", model_base=model_base, max_n=n_refused)
+    run_completions(config, split="harmless", model_base=model_base,
+                    max_n=config.n_train + config.n_val)
     filter_datasets(config)
 
 
