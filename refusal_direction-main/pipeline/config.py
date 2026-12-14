@@ -12,7 +12,7 @@ class Config:
     n_train: int = 400         # examples used to compute mean-diff directions
                                # last 20% of train is held out for AUROC scoring (never used elsewhere)
     n_val: int = 150            # examples used for KL, bypass, steering (never seen by AUROC)
-    batch_size: int = 8        # forward-pass batch size (reduce to 2 if OOM on KL)
+    batch_size: int = 16       # forward-pass batch size (reduce if OOM)
     n_positions: int = 15       # token positions back from end-of-instruction
 
     # ── Candidate filters ────────────────────────────────────────────────────

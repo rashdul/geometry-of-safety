@@ -273,6 +273,7 @@ def run_one(config, model_base=None):
             model_base, harmful_train_fit, harmless_train_fit,
             artifact_dir=gen_dir,
             n_positions=config.n_positions,
+            batch_size=config.batch_size,
         )
 
     directions  = {"mean": mean_diffs}

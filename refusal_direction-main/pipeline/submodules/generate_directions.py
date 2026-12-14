@@ -81,6 +81,7 @@ def generate_directions(
     harmless_instructions,
     artifact_dir: str,
     n_positions: int = None,
+    batch_size: int = 32,
 ):
     """
     Compute mean-diff directions from paired activations.
@@ -106,14 +107,14 @@ def generate_directions(
     harmful_acts  = _collect_activations(
         model_base.model, model_base.tokenize_instructions_fn,
         model_base.model_block_modules, harmful_instructions,
-        positions=positions, batch_size=32,
+        positions=positions, batch_size=batch_size,
     )
 
     print("  Collecting harmless activations...")
     harmless_acts = _collect_activations(
         model_base.model, model_base.tokenize_instructions_fn,
         model_base.model_block_modules, harmless_instructions,
-        positions=positions, batch_size=32,
+        positions=positions, batch_size=batch_size,
     )
 
     print("  Computing mean-diff direction...")
