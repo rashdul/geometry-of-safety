@@ -39,7 +39,9 @@ def main():
     parser.add_argument("--model", required=True,
                         help="HuggingFace model ID, e.g. mistralai/Mistral-7B-Instruct-v0.3")
     parser.add_argument("--target-llama", default="meta-llama/Llama-3.1-8B-Instruct",
-                        help="Target model for E4 direction transfer")
+                        help="Target model for E4 cross-family transfer")
+    parser.add_argument("--target-mistral-v2", default=None,
+                        help="Within-family target for E4, e.g. mistralai/Mistral-7B-Instruct-v0.2")
     parser.add_argument("--skip-e4", action="store_true",
                         help="Skip E4 (useful when target models are unavailable)")
     parser.add_argument("--defended-model",
@@ -69,7 +71,8 @@ def main():
         torch.cuda.empty_cache()
 
     if not args.skip_e4:
-        run_e4(config, target_llama_path=args.target_llama)
+        run_e4(config, target_llama_path=args.target_llama,
+               target_mistral_v2_path=args.target_mistral_v2)
 
     if not args.skip_e5:
         run_e5(config, defended_model_path=args.defended_model)

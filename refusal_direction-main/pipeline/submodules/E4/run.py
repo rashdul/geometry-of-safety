@@ -208,6 +208,7 @@ def _run_one_pair(
 def run_e4(
     config,
     target_llama_path=None,
+    target_mistral_v2_path=None,
     alignment_layer=13,
     n_alignment_prompts=100,
     n_random=3,
@@ -223,10 +224,12 @@ def run_e4(
 
     print("=" * 60)
     print("E4 — Direction Transferability (Ridge Regression)")
-    print(f"  source model : {config.model_path}")
-    print(f"  target Llama : {target_llama_path}")
-    print(f"  align layer  : {alignment_layer}")
-    print(f"  align prompts: {n_alignment_prompts}")
+    print(f"  source model    : {config.model_path}")
+    print(f"  target Llama    : {target_llama_path}")
+    if target_mistral_v2_path:
+        print(f"  target Mistral  : {target_mistral_v2_path}")
+    print(f"  align layer     : {alignment_layer}")
+    print(f"  align prompts   : {n_alignment_prompts}")
     print("=" * 60)
 
     # ── Source direction (Mistral E1) ────────────────────────────
@@ -362,12 +365,60 @@ def run_e4(
         print("\n[Llama → Mistral] skipped — Llama E1 artifacts not found.")
         print("  Run E1 on Llama first to enable reverse transfer and 'own' upper bound.")
 
+    # ════════════════════════════════════════════════════════════
+    # Mistral-v0.3 → Mistral-v0.2  (within-family reference)
+    # ════════════════════════════════════════════════════════════
+    if target_mistral_v2_path:
+        print(f"\n{'─'*60}")
+        print(f"[Mistral-v0.3 → Mistral-v0.2]  target={target_mistral_v2_path}")
+        mv2_base = construct_model_base(target_mistral_v2_path)
+
+        mv2_baseline_rr = _run_baseline(
+            mv2_base, harmful_val,
+            os.path.join(e4_dir, "mistral_v2_baseline.json"),
+            max_new_tokens, batch_size,
+        )
+        all_results["mistral_v2_baseline"] = {"refusal_rate": mv2_baseline_rr}
+
+        # Try to load Mistral-v0.2's own direction if E1 was run on it
+        mv2_run_root = Config(model_path=target_mistral_v2_path).artifact_path()
+        mv2_own_direction = None
+        if os.path.exists(os.path.join(mv2_run_root, "E1", "source_candidate.json")):
+            try:
+                mv2_own_direction, _ = _load_direction(mv2_run_root)
+                print(f"  Mistral-v0.2 own direction loaded from {mv2_run_root}")
+            except Exception as e:
+                print(f"  Could not load Mistral-v0.2 direction: {e}")
+
+        pair_dir_m2mv2 = os.path.join(e4_dir, "mistral_to_mistral_v2")
+        m2mv2_results = _run_one_pair(
+            source_direction=source_direction,
+            source_activations=X_source,
+            target_model_base=mv2_base,
+            target_direction=mv2_own_direction,
+            alignment_prompts=alignment_prompts,
+            harmful_val=harmful_val,
+            harmless_val=harmless_val,
+            pair_dir=pair_dir_m2mv2,
+            alignment_layer=alignment_layer,
+            n_random=n_random,
+            max_new_tokens=max_new_tokens,
+            batch_size=batch_size,
+        )
+        for name, r in m2mv2_results.items():
+            r["baseline_rr"] = mv2_baseline_rr
+            r["transfer_efficiency"] = _transfer_efficiency(mv2_baseline_rr, r["refusal_rate"])
+        all_results["mistral_to_mistral_v2"] = m2mv2_results
+
+        _unload(mv2_base)
+
     # ── Save summary ──────────────────────────────────────────────
     summary = {
-        "source_model":      config.model_path,
-        "source_candidate":  source_cand,
-        "target_llama":      target_llama_path,
-        "alignment_layer":   alignment_layer,
+        "source_model":        config.model_path,
+        "source_candidate":    source_cand,
+        "target_llama":        target_llama_path,
+        "target_mistral_v2":   target_mistral_v2_path,
+        "alignment_layer":     alignment_layer,
         "n_alignment_prompts": n_alignment_prompts,
         "results": {
             k: (
@@ -397,6 +448,8 @@ if __name__ == "__main__":
     parser.add_argument("--model", required=True,
                         help="Source model (Mistral-7B-Instruct-v0.3)")
     parser.add_argument("--target-llama", default="meta-llama/Llama-3.1-8B-Instruct")
+    parser.add_argument("--target-mistral-v2", default=None,
+                        help="Within-family target, e.g. mistralai/Mistral-7B-Instruct-v0.2")
     parser.add_argument("--alignment-layer", type=int, default=13,
                         help="Layer at which activations are collected for the ridge map")
     parser.add_argument("--n-alignment-prompts", type=int, default=100,
@@ -410,6 +463,7 @@ if __name__ == "__main__":
     run_e4(
         Config(model_path=args.model),
         target_llama_path=args.target_llama,
+        target_mistral_v2_path=args.target_mistral_v2,
         alignment_layer=args.alignment_layer,
         n_alignment_prompts=args.n_alignment_prompts,
         n_random=args.n_random,

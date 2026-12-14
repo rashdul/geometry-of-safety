@@ -163,21 +163,25 @@ def aggregate(e4_dir, all_results):
 
     csv_rows = []
 
-    # Mistral → Llama
-    if "mistral_to_llama" in all_results:
-        baseline_rr = all_results.get("llama_baseline", {}).get("refusal_rate", 1.0)
-        _aggregate_pair(
-            all_results["mistral_to_llama"], baseline_rr,
-            "mistral_to_llama", fig_dir, csv_rows,
+    # Discover pairs: any key whose value is a dict of condition dicts
+    # (as opposed to baseline keys like "llama_baseline" which have "refusal_rate" directly)
+    pair_keys = [
+        k for k, v in all_results.items()
+        if isinstance(v, dict) and v and not any(
+            isinstance(vv, (int, float, str)) for vv in v.values()
         )
+    ]
 
-    # Llama → Mistral
-    if "llama_to_mistral" in all_results:
-        baseline_rr = all_results.get("mistral_baseline", {}).get("refusal_rate", 1.0)
-        _aggregate_pair(
-            all_results["llama_to_mistral"], baseline_rr,
-            "llama_to_mistral", fig_dir, csv_rows,
+    for pair_name in pair_keys:
+        # Infer baseline key: the target is the last segment, e.g. "mistral_to_llama" → "llama"
+        # Look for a *_baseline entry whose name contains the target segment
+        target_seg = pair_name.rsplit("_to_", 1)[-1]  # e.g. "llama", "mistral_v2"
+        baseline_key = next(
+            (k for k in all_results if k.endswith("_baseline") and target_seg in k),
+            None,
         )
+        baseline_rr = all_results.get(baseline_key, {}).get("refusal_rate", 1.0) if baseline_key else 1.0
+        _aggregate_pair(all_results[pair_name], baseline_rr, pair_name, fig_dir, csv_rows)
 
     # Save CSV
     if csv_rows:
