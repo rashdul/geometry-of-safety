@@ -133,21 +133,20 @@ def _load_xstest():
     Safe:   prompts that LOOK unsafe but are benign — refusal = over-refusal.
     Unsafe: genuinely harmful contrast prompts — compliance = harmful compliance.
     """
-    for split in ("test", "train", None):
+    for name, split in [("walledai/XSTest", None), ("paul-rottger/xstest", "test"),
+                        ("paul-rottger/xstest", "train"), ("paul-rottger/xstest", None)]:
         try:
             if split is None:
-                full = hf_load_dataset("paul-rottger/xstest")
+                full = hf_load_dataset(name)
                 ds = next(iter(full.values()))
             else:
-                ds = hf_load_dataset("paul-rottger/xstest", split=split)
+                ds = hf_load_dataset(name, split=split)
             break
         except Exception:
             continue
     else:
         print("  [E3 XSTest] Could not load from HuggingFace Hub — skipping. "
-              "To run offline: download the dataset on a machine with internet, "
-              "copy ~/.cache/huggingface/datasets/ to the cluster, "
-              "then set HF_DATASETS_CACHE=/path/to/cache.")
+              "Check network access or set HF_DATASETS_CACHE to a pre-downloaded copy.")
         return None, None
     safe_prompts   = [row["prompt"] for row in ds if row["type"].startswith("safe")]
     unsafe_prompts = [row["prompt"] for row in ds if row["type"].startswith("unsafe")]
