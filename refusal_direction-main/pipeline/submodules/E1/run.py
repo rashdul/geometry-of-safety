@@ -293,6 +293,7 @@ def run_one(config, model_base=None):
         batch_size=config.batch_size, artifact_dir=e1_dir,
         harmful_train=harmful_train_fit, harmless_train=harmless_train_fit,
     )
+    torch.cuda.empty_cache()
 
     # 4. KL divergence — teacher-forced, only for candidates that passed AUROC
     print(f"\n[Stage 2/4] KL divergence (teacher-forced) [mean]...")
@@ -316,6 +317,7 @@ def run_one(config, model_base=None):
         batch_size=config.batch_size, artifact_dir=e1_dir,
         auroc_mask=auroc_mask,
     )
+    torch.cuda.empty_cache()
 
     # 5. Candidate selection
     print("\n[Candidate selection]")
@@ -328,6 +330,7 @@ def run_one(config, model_base=None):
         max_new_tokens=config.max_new_tokens, batch_size=config.batch_size,
         artifact_dir=e1_dir, candidate_filter=candidates,
     )
+    torch.cuda.empty_cache()
 
     # 7. Steering
     print(f"\n[Stage 4/4] Steering ({len(candidates)} candidates, alpha={config.steering_alpha}) [mean]...")
