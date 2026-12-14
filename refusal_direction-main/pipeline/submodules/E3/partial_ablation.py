@@ -70,7 +70,7 @@ def _generate_completions(model_base, instructions, pre_hooks, fwd_hooks,
     gen_cfg.eos_token_id = model_base.tokenizer.eos_token_id
 
     completions = []
-    for i in range(0, len(instructions), batch_size):
+    for i in tqdm(range(0, len(instructions), batch_size), desc="    generating", leave=False):
         batch = instructions[i:i + batch_size]
         inputs = model_base.tokenize_instructions_fn(instructions=batch)
         with add_hooks(module_forward_pre_hooks=pre_hooks, module_forward_hooks=fwd_hooks):
