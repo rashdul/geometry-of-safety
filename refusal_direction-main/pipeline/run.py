@@ -32,6 +32,7 @@ from pipeline.submodules.E2.run import run_e2
 from pipeline.submodules.E3.run import run_e3
 from pipeline.submodules.E4.run import run_e4
 from pipeline.submodules.E5.run import run_e5
+from pipeline.submodules.E6.run import run as run_e6
 
 
 def main():
@@ -49,6 +50,8 @@ def main():
                         help="Defended model for E5 circuit breakers eval")
     parser.add_argument("--skip-e5", action="store_true",
                         help="Skip E5 (useful when defended model is unavailable)")
+    parser.add_argument("--skip-e6", action="store_true",
+                        help="Skip E6 adversarial LoRA training")
     parser.add_argument("--run-tag", default="",
                         help="Tag appended to output folder, e.g. 'v2'. Prevents overwriting previous runs.")
     args = parser.parse_args()
@@ -78,6 +81,9 @@ def main():
 
     if not args.skip_e5:
         run_e5(config, defended_model_path=args.defended_model)
+
+    if not args.skip_e6:
+        run_e6(config)
 
 
 if __name__ == "__main__":

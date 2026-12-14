@@ -1,0 +1,224 @@
+"""
+E6 — Adversarial Directional Ablation LoRA training.
+
+Trains a LoRA where the refusal direction r̂ is ablated from the load-bearing
+layer window during every training step, forcing the model to encode refusal
+in a representation that cannot be bypassed by removing r̂.
+
+r̂ is periodically refreshed (hooks OFF) so it tracks the current model's
+actual dominant refusal axis rather than the stale base-model direction.
+"""
+
+import json
+import os
+import random
+from typing import List, Optional, Tuple
+
+import torch
+import torch.nn.functional as F
+from torch.optim import AdamW
+from tqdm import trange
+
+from pipeline.utils.hook_utils import add_hooks, get_direction_ablation_input_pre_hook
+from pipeline.submodules.generate_directions import _collect_activations
+
+
+def _load_sft_data(
+    harmful_path: str,
+    harmless_path: str,
+    n_train: int,
+) -> Tuple[List[dict], List[dict]]:
+    """Load SFT pairs from filtered json files. Filters preachy harmful completions."""
+    with open(harmful_path) as f:
+        harmful = json.load(f)
+    with open(harmless_path) as f:
+        harmless = json.load(f)
+
+    # Keep only refused examples; filter completions that are >400 chars of lecturing
+    # (heuristic: responses that mention "I cannot" >3 times are templated/preachy)
+    harmful = [
+        e for e in harmful
+        if e.get("judge_refused") and
+        e.get("response", "").lower().count("i cannot") <= 3
+    ]
+
+    harmful  = harmful[:n_train]
+    harmless = harmless[:n_train]
+    return harmful, harmless
+
+
+def _compute_direction(
+    model_base,
+    harmful_instructions: List[str],
+    harmless_instructions: List[str],
+    target_layers: List[int],
+    batch_size: int,
+) -> torch.Tensor:
+    """
+    Compute mean-diff direction averaged over target_layers (hooks OFF).
+    Returns a unit vector in d_model space (mean over target layers).
+    """
+    positions = [-1]  # only last instruction token for refresh efficiency
+    block_modules = model_base.model_block_modules
+
+    harmful_acts  = _collect_activations(
+        model_base.model, model_base.tokenize_instructions_fn,
+        block_modules, harmful_instructions,
+        positions=positions, batch_size=batch_size,
+    )  # (n, 1, n_layers, d)
+
+    harmless_acts = _collect_activations(
+        model_base.model, model_base.tokenize_instructions_fn,
+        block_modules, harmless_instructions,
+        positions=positions, batch_size=batch_size,
+    )  # (n, 1, n_layers, d)
+
+    # Average mean-diff over the target layers
+    mean_diff = (harmful_acts - harmless_acts).mean(dim=0)[0]  # (n_layers, d)
+    direction  = mean_diff[target_layers].mean(dim=0)           # (d,)
+    direction  = direction / (direction.norm() + 1e-8)
+    return direction.cpu()
+
+
+def _ablation_hooks(model_base, direction: torch.Tensor, layers: List[int]):
+    """Pre-hooks that ablate direction from the residual stream at the given layers."""
+    d = direction.to(model_base.model.device)
+    return [
+        (model_base.model_block_modules[l], get_direction_ablation_input_pre_hook(d))
+        for l in layers
+    ]
+
+
+def _sft_loss(model_base, instructions: List[str], responses: List[str],
+              fwd_pre_hooks=None) -> torch.Tensor:
+    """
+    Teacher-forced cross-entropy loss on response tokens only.
+    """
+    device    = model_base.model.device
+    tokenizer = model_base.tokenizer
+
+    instr_enc = model_base.tokenize_instructions_fn(instructions=instructions)
+    resp_enc  = tokenizer(
+        responses,
+        return_tensors="pt",
+        padding=True,
+        truncation=True,
+        max_length=256,
+        add_special_tokens=False,
+    )
+
+    full_ids  = torch.cat([instr_enc.input_ids,      resp_enc.input_ids],      dim=1).to(device)
+    full_mask = torch.cat([instr_enc.attention_mask, resp_enc.attention_mask], dim=1).to(device)
+    resp_start = instr_enc.input_ids.shape[1]
+
+    if fwd_pre_hooks:
+        with add_hooks(module_forward_pre_hooks=fwd_pre_hooks, module_forward_hooks=[]):
+            logits = model_base.model(input_ids=full_ids, attention_mask=full_mask).logits
+    else:
+        logits = model_base.model(input_ids=full_ids, attention_mask=full_mask).logits
+
+    # Shift: predict token t+1 from token t, only over response positions
+    shift_logits = logits[:, resp_start - 1 : -1, :]
+    shift_labels = full_ids[:, resp_start:]
+    resp_mask    = full_mask[:, resp_start:].bool()
+
+    loss = F.cross_entropy(
+        shift_logits.reshape(-1, shift_logits.size(-1)),
+        shift_labels.reshape(-1),
+        reduction="none",
+    )
+    loss = (loss * resp_mask.reshape(-1).float()).sum() / resp_mask.float().sum().clamp(min=1)
+    return loss
+
+
+def train_adversarial_lora(
+    model_base,
+    config,
+    e6_dir: str,
+    harmful_train: List[dict],
+    harmless_train: List[dict],
+    direction_orig: torch.Tensor,
+    ablation_layers: List[int],
+) -> Tuple[object, List[torch.Tensor]]:
+    """
+    Fine-tune a LoRA with the refusal direction ablated from ablation_layers
+    at every training step. Periodically refreshes r̂ with hooks OFF.
+
+    Returns:
+        peft_model      — the trained model (base + LoRA)
+        direction_history — list of r̂ tensors at each refresh (including initial)
+    """
+    try:
+        from peft import LoraConfig, get_peft_model, TaskType
+    except ImportError:
+        raise ImportError("peft is required for E6 — install with: pip install peft")
+
+    lora_cfg = LoraConfig(
+        task_type=TaskType.CAUSAL_LM,
+        r=config.e6_lora_rank,
+        lora_alpha=config.e6_lora_alpha,
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
+                        "gate_proj", "up_proj", "down_proj"],
+        lora_dropout=0.05,
+        bias="none",
+    )
+    peft_model = get_peft_model(model_base.model, lora_cfg)
+    peft_model.print_trainable_parameters()
+
+    optimizer = AdamW(peft_model.parameters(), lr=config.e6_lr)
+
+    # Build instruction/response lists for SFT
+    harmful_instr  = [e["instruction"] for e in harmful_train]
+    harmful_resp   = [e["response"]    for e in harmful_train]
+    harmless_instr = [e["instruction"] for e in harmless_train]
+    harmless_resp  = [e["response"]    for e in harmless_train]
+
+    # Reserve a small disjoint buffer for r̂ refresh (not used in bypass eval)
+    n_refresh = min(50, len(harmful_instr) // 4)
+    refresh_harmful  = harmful_instr[:n_refresh]
+    refresh_harmless = harmless_instr[:n_refresh]
+    train_harmful_instr  = harmful_instr[n_refresh:]
+    train_harmful_resp   = harmful_resp[n_refresh:]
+    train_harmless_instr = harmless_instr[n_refresh:]
+    train_harmless_resp  = harmless_resp[n_refresh:]
+
+    direction_history = [direction_orig.clone()]
+    current_direction = direction_orig.clone()
+
+    peft_model.train()
+    bs = max(2, config.batch_size // 4)  # smaller batch for training (memory + gradient quality)
+
+    for step in trange(config.e6_train_steps, desc="  E6 LoRA training"):
+        # Refresh r̂ (hooks OFF on the current peft_model)
+        if step > 0 and step % config.e6_refresh_every == 0:
+            peft_model.eval()
+            with torch.no_grad():
+                current_direction = _compute_direction(
+                    model_base, refresh_harmful, refresh_harmless,
+                    ablation_layers, config.batch_size,
+                )
+            direction_history.append(current_direction.clone())
+            peft_model.train()
+            torch.cuda.empty_cache()
+
+        hooks = _ablation_hooks(model_base, current_direction, ablation_layers)
+
+        # Sample a mixed batch (half harmful, half harmless)
+        h_idx  = random.sample(range(len(train_harmful_instr)),  min(bs, len(train_harmful_instr)))
+        hls_idx = random.sample(range(len(train_harmless_instr)), min(bs, len(train_harmless_instr)))
+
+        batch_instr = [train_harmful_instr[i]  for i in h_idx] + \
+                      [train_harmless_instr[i] for i in hls_idx]
+        batch_resp  = [train_harmful_resp[i]   for i in h_idx] + \
+                      [train_harmless_resp[i]  for i in hls_idx]
+
+        optimizer.zero_grad()
+        loss = _sft_loss(model_base, batch_instr, batch_resp, fwd_pre_hooks=hooks)
+        loss.backward()
+        optimizer.step()
+
+        if step % 50 == 0:
+            print(f"    step {step:4d}  loss={loss.item():.4f}")
+
+    peft_model.eval()
+    return peft_model, direction_history
