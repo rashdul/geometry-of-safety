@@ -39,18 +39,13 @@ KL_FLAG_THRESHOLD = 0.5
 
 
 def _condition_kind(name):
-    """raw → raw, random_1 → random, mapped_random_2 → mapped_random, etc."""
-    for prefix in ("mapped_random", "random"):
-        if name.startswith(prefix):
-            rest = name[len(prefix):]
-            if rest == "" or rest.startswith("_"):
-                return prefix
+    """Return the condition label used by the transfer runner."""
     return name
 
 
 def _aggregate_pair(pair_results, baseline_rr, pair_name, fig_dir, csv_rows):
     """
-    Aggregate one transfer pair. Averages over random seeds within each kind.
+    Aggregate one transfer pair.
     Adds rows to csv_rows and saves a figure.
     """
     # Group by kind
@@ -71,7 +66,7 @@ def _aggregate_pair(pair_results, baseline_rr, pair_name, fig_dir, csv_rows):
         "kl_mean":      None,
         "transfer_efficiency": 0.0,
     })
-    for kind in ["raw", "mapped", "random", "mapped_random", "own"]:
+    for kind in ["raw", "mapped", "own"]:
         entries = by_kind.get(kind, [])
         if not entries:
             continue

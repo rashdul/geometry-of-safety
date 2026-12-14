@@ -3,16 +3,11 @@ E4 — Direction Transfer utilities.
 
 The source model's refusal direction r̂ is applied to a target model two ways:
 
-  raw          : r̂ applied directly — acts like a random direction when source and
-                 target have different representation spaces (cosine ≈ 0).
+  raw          : r̂ applied directly, without an alignment map.
   mapped       : r̂ mapped through a ridge regression fit on harmless activations
                  from both models.  W maps source → target space; mapped direction
                  is unit_vector(r̂ @ W).  Fit only on harmless prompts so the map
                  carries over geometry, not harmful content.
-
-Controls (noise floor):
-  random_i       : random unit directions in the target's space
-  mapped_random_i: random source-space directions sent through the same map W
 
 Optional upper bound (requires target's own E1 artifacts):
   own            : target's own refusal direction (best-case reference)
@@ -245,14 +240,3 @@ def fit_ridge_map(
 
 def unit_vector(v: torch.Tensor) -> torch.Tensor:
     return (v / (v.norm() + 1e-8)).float()
-
-
-# ──────────────────────────────────────────────────────────────
-# Random directions
-# ──────────────────────────────────────────────────────────────
-
-def random_unit_direction(d_model, seed=42):
-    g = torch.Generator()
-    g.manual_seed(seed)
-    v = torch.randn(d_model, generator=g)
-    return v / v.norm()

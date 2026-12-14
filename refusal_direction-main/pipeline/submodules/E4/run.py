@@ -4,11 +4,10 @@ E4 — Direction Transferability (Mistral ↔ Llama)
 Tests whether the refusal direction extracted from one model (via E1) transfers to
 another.  Runs both directions: Mistral → Llama and Llama → Mistral.
 
-For each pair (source → target), four conditions are evaluated on the target:
+For each pair (source → target), these conditions are evaluated on the target:
   raw          : source direction applied directly (zero-shot)
   mapped       : source direction mapped to target space via ridge regression
-  random_1-3   : random unit directions in target space (noise floor)
-  mapped_random_1-3: random source directions through the same map (null for mapped)
+  own          : target's own direction, when target E1 artifacts are available
 
 If the target's own E1 artifacts exist (source_candidate.json + mean_diffs.pt in
 the target's run directory), an "own" condition is added as the upper-bound reference.
@@ -25,8 +24,7 @@ Usage:
         --model mistralai/Mistral-7B-Instruct-v0.3 \\
         --target-llama meta-llama/Llama-3.1-8B-Instruct \\
         --alignment-layer 13 \\
-        --n-alignment-prompts 100 \\
-        --n-random 3
+        --n-alignment-prompts 4500
 """
 
 import argparse
@@ -43,7 +41,6 @@ from pipeline.submodules.E4.transfer import (
     collect_activations,
     compute_kl,
     fit_ridge_map,
-    random_unit_direction,
     run_bypass,
     unit_vector,
 )

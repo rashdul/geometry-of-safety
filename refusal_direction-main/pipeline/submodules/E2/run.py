@@ -48,8 +48,16 @@ def run_e2(config, model_base=None):
     if df.empty:
         raise ValueError("candidates.csv is empty. Run E1 bypass and steering first.")
 
+    # E2 compares cluster directions: take the top candidate's position, then
+    # run all candidates that share that position. This reveals whether
+    # different cluster directions at the same extraction position have
+    # different load-bearing layers.
+    top_pos = int(df.iloc[0]["pos"])
+    df = df[df["pos"] == top_pos].reset_index(drop=True)
+    print(f"Top candidate position: pos={top_pos}. "
+          f"Running E2 on {len(df)} candidate(s) at that position.")
+
     n_total = int(df.iloc[0]["n_evaluated"]) if "n_evaluated" in df.columns else config.n_val
-    print(f"Found {len(df)} E1 candidates.")
 
     # ── Load mean_diffs ───────────────────────────────────────────
     mean_path = os.path.join(gen_dir, "mean_diffs.pt")

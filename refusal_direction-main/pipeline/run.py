@@ -69,6 +69,9 @@ def main():
     run_one(config, model_base=model_base)
     run_e2(config, model_base=model_base)
     run_e3(config, model_base=model_base)
+    # E6 runs here — depends on E2 load-bearing window and shares the loaded model
+    if not args.skip_e6:
+        run_e6(config, model_base=model_base)
 
     del model_base
     gc.collect()
@@ -81,9 +84,6 @@ def main():
 
     if not args.skip_e5:
         run_e5(config, defended_model_path=args.defended_model)
-
-    if not args.skip_e6:
-        run_e6(config)
 
 
 if __name__ == "__main__":
