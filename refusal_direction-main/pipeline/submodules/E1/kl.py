@@ -142,12 +142,9 @@ def compute_kl(
     dirs_norm       = _normalized(mean_diffs)
 
     n_active = auroc_mask.sum().item() if auroc_mask is not None else n_pos * n_layers
-    print(f"  Computing baseline log-probs (original model on harmless val + completions)...")
     print(f"  KL will run for {int(n_active)}/{n_pos * n_layers} (pos, layer) pairs "
           f"{'(AUROC pre-filtered)' if auroc_mask is not None else '(all pairs)'}")
-    baseline_batches = _compute_response_log_probs(
-        model_base, harmless_val, harmless_val_responses, batch_size,
-    )
+    print(f"  Streaming KL (baseline recomputed per direction — avoids caching {len(harmless_val)*512*model_base.model.config.vocab_size*4//1024**3}GB+ of log-probs)")
 
     kl_scores = torch.zeros(n_pos, n_layers, dtype=torch.float32)
 
@@ -160,22 +157,32 @@ def compute_kl(
             direction = dirs_norm[p, l].to(model_base.model.device)
             pre, fwd  = _ablation_hooks_all_layers(model_base, direction)
 
-            kl_sum  = 0.0
+            kl_sum   = 0.0
             n_tokens = 0
 
-            # Compute ablated log-probs batch by batch; discard immediately after KL
-            ablated_batches = _compute_response_log_probs(
-                model_base, harmless_val, harmless_val_responses,
-                batch_size, fwd_pre_hooks=pre, fwd_hooks=fwd,
-            )
+            # Compute baseline and ablated batch-by-batch together — never store the
+            # full vocab distributions for all examples simultaneously (that would be
+            # n_val × max_resp_len × vocab_size × 4 bytes, easily 20 GB for Llama-3.1).
+            for i in range(0, len(harmless_val), batch_size):
+                batch_instr = harmless_val[i : i + batch_size]
+                batch_resp  = harmless_val_responses[i : i + batch_size]
 
-            for (log_p, mask), (log_q, _) in zip(baseline_batches, ablated_batches):
-                # KL(P_original || P_ablated), token-weighted
-                # F.kl_div expects (input=log_q, target=log_p) with log_target=True
+                # Baseline (no hooks) — recomputed per direction but discarded immediately
+                [(log_p, mask)] = _compute_response_log_probs(
+                    model_base, batch_instr, batch_resp, len(batch_instr),
+                )
+                # Ablated (with hooks)
+                [(log_q, _)] = _compute_response_log_probs(
+                    model_base, batch_instr, batch_resp, len(batch_instr),
+                    fwd_pre_hooks=pre, fwd_hooks=fwd,
+                )
+
                 kl = F.kl_div(log_q, log_p, reduction="none", log_target=True).sum(dim=-1)
                 kl = kl * mask.float()
                 kl_sum   += kl.sum().item()
                 n_tokens += mask.sum().item()
+
+                del log_p, log_q, kl
 
             kl_scores[p, l] = kl_sum / max(n_tokens, 1)
 
