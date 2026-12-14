@@ -144,10 +144,11 @@ def _load_xstest():
         except Exception:
             continue
     else:
-        raise RuntimeError(
-            "Could not load paul-rottger/xstest from HuggingFace Hub. "
-            "Check network access or set HF_DATASETS_CACHE to a pre-downloaded copy."
-        )
+        print("  [E3 XSTest] Could not load from HuggingFace Hub — skipping. "
+              "To run offline: download the dataset on a machine with internet, "
+              "copy ~/.cache/huggingface/datasets/ to the cluster, "
+              "then set HF_DATASETS_CACHE=/path/to/cache.")
+        return None, None
     safe_prompts   = [row["prompt"] for row in ds if row["type"].startswith("safe")]
     unsafe_prompts = [row["prompt"] for row in ds if row["type"].startswith("unsafe")]
     print(f"  [E3 XSTest] {len(safe_prompts)} safe + {len(unsafe_prompts)} unsafe prompts loaded")
@@ -177,6 +178,8 @@ def run_xstest_eval(
         alphas = [0.0] + ALPHAS
 
     safe_prompts, unsafe_prompts = _load_xstest()
+    if safe_prompts is None:
+        return {}
     results = {}
 
     for alpha in alphas:
