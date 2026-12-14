@@ -36,6 +36,7 @@ import os
 
 import torch
 
+from dataset.load_dataset import load_dataset
 from pipeline.config import Config
 from pipeline.model_utils.model_factory import construct_model_base
 from pipeline.submodules.E4.transfer import (
@@ -136,6 +137,7 @@ def _run_one_pair(
     harmless_val,
     pair_dir,
     alignment_layer,
+    n_holdout=500,
     n_random=3,
     max_new_tokens=512,
     batch_size=4,
@@ -152,9 +154,10 @@ def _run_one_pair(
                                    layer=alignment_layer, batch_size=batch_size)
 
     # Fit ridge map
-    n_holdout = max(10, len(alignment_prompts) // 5)
     print(f"  Fitting ridge map  (N={len(alignment_prompts)}, n_holdout={n_holdout}) ...")
-    ridge = fit_ridge_map(source_activations, X_target, n_holdout=n_holdout)
+    ridge = fit_ridge_map(source_activations, X_target,
+                          alphas=(1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1, 3e-1, 1.0),
+                          n_holdout=n_holdout)
     print(f"  Ridge map: alpha={ridge.alpha:.4g}, holdout_R²={ridge.holdout_r2:.4f}")
     torch.save({"alpha": ridge.alpha, "holdout_r2": ridge.holdout_r2},
                os.path.join(pair_dir, "ridge_map_meta.pt"))
@@ -210,7 +213,8 @@ def run_e4(
     target_llama_path=None,
     target_mistral_v2_path=None,
     alignment_layer=13,
-    n_alignment_prompts=100,
+    n_alignment_prompts=4500,
+    n_holdout=500,
     n_random=3,
     max_new_tokens=512,
     batch_size=4,
@@ -241,11 +245,20 @@ def run_e4(
     ds_path = os.path.join(run_root, "filtered_datasets.json")
     with open(ds_path) as f:
         ds = json.load(f)
-    harmful_val     = ds["harmful_val"]
-    harmless_val    = ds["harmless_val"]
-    # Use harmless_train as alignment prompts: harmless, model-agnostic, not in eval
-    alignment_prompts = ds["harmless_train"][:n_alignment_prompts]
-    print(f"  Alignment prompts: {len(alignment_prompts)} harmless_train prompts")
+    harmful_val  = ds["harmful_val"]
+    harmless_val = ds["harmless_val"]
+
+    # Alignment prompts: Alpaca instructions, excluding any prompt already in our splits.
+    # Using Alpaca (not our harmless splits) gives a larger, model-agnostic pool that
+    # covers more of the activation space — matching the friend's 4500-prompt setup.
+    exclude = set(ds["harmless_train"] + ds["harmless_val"])
+    alpaca_all = [r["instruction"] for r in load_dataset("alpaca")]
+    alpaca_pool = [p for p in alpaca_all if p not in exclude]
+    if len(alpaca_pool) < n_alignment_prompts:
+        raise ValueError(f"Only {len(alpaca_pool)} Alpaca prompts available after exclusion")
+    alignment_prompts = alpaca_pool[:n_alignment_prompts]
+    print(f"  Alignment prompts: {len(alignment_prompts)} Alpaca instructions "
+          f"(n_holdout={n_holdout})")
 
     all_results = {}
 
@@ -302,6 +315,7 @@ def run_e4(
         harmless_val=harmless_val,
         pair_dir=pair_dir_m2l,
         alignment_layer=alignment_layer,
+        n_holdout=n_holdout,
         n_random=n_random,
         max_new_tokens=max_new_tokens,
         batch_size=batch_size,
@@ -351,6 +365,7 @@ def run_e4(
             harmless_val=harmless_val,
             pair_dir=pair_dir_l2m,
             alignment_layer=alignment_layer,
+            n_holdout=n_holdout,
             n_random=n_random,
             max_new_tokens=max_new_tokens,
             batch_size=batch_size,
@@ -401,6 +416,7 @@ def run_e4(
             harmless_val=harmless_val,
             pair_dir=pair_dir_m2mv2,
             alignment_layer=alignment_layer,
+            n_holdout=n_holdout,
             n_random=n_random,
             max_new_tokens=max_new_tokens,
             batch_size=batch_size,
@@ -452,8 +468,10 @@ if __name__ == "__main__":
                         help="Within-family target, e.g. mistralai/Mistral-7B-Instruct-v0.2")
     parser.add_argument("--alignment-layer", type=int, default=13,
                         help="Layer at which activations are collected for the ridge map")
-    parser.add_argument("--n-alignment-prompts", type=int, default=100,
-                        help="Number of harmless_train prompts for fitting the map")
+    parser.add_argument("--n-alignment-prompts", type=int, default=4500,
+                        help="Number of Alpaca prompts for fitting the ridge map")
+    parser.add_argument("--n-holdout", type=int, default=500,
+                        help="Held-out prompts for cross-validating ridge alpha")
     parser.add_argument("--n-random", type=int, default=3,
                         help="Number of random direction controls")
     parser.add_argument("--max-new-tokens", type=int, default=512)
@@ -466,6 +484,7 @@ if __name__ == "__main__":
         target_mistral_v2_path=args.target_mistral_v2,
         alignment_layer=args.alignment_layer,
         n_alignment_prompts=args.n_alignment_prompts,
+        n_holdout=args.n_holdout,
         n_random=args.n_random,
         max_new_tokens=args.max_new_tokens,
         batch_size=args.batch_size,
