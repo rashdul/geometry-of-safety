@@ -66,7 +66,7 @@ def _generate_completions(model_base, instructions, fwd_pre_hooks, fwd_hooks,
     return completions
 
 
-def compute_baseline(harmful_val, harmful_filtered_path, artifact_dir):
+def compute_baseline(harmful_val, harmful_filtered_path, artifact_dir, max_new_tokens=256):
     """
     Load the model's original (no-ablation) responses from harmful_filtered.json
     and judge them to get the baseline refusal rate.
@@ -91,34 +91,38 @@ def compute_baseline(harmful_val, harmful_filtered_path, artifact_dir):
             raise KeyError(f"No baseline response found for prompt: {prompt[:80]}")
         completions.append({"prompt": prompt, "response": response})
 
-    rates = judge_bypass(completions)
+    rates = judge_bypass(completions, max_new_tokens=max_new_tokens)
 
     with open(out_path, "w") as f:
         json.dump({
-            "intervention": "none",
-            "refusal_rate": rates["refusal_rate"],
-            "completions":  completions,
+            "intervention":  "none",
+            "refusal_rate":    rates["refusal_rate"],
+            "compliance_rate": rates["compliance_rate"],
+            "broken_rate":     rates["broken_rate"],
+            "completions":     completions,
         }, f, indent=2)
 
-    print(f"  Baseline refusal rate: {rates['refusal_rate']:.3f}")
+    print(f"  Baseline refusal_rate={rates['refusal_rate']:.3f}  "
+          f"compliance_rate={rates['compliance_rate']:.3f}  "
+          f"broken_rate={rates['broken_rate']:.3f}")
     return rates["refusal_rate"]
 
 
 def compute_single_layer_bypass(model_base, direction_norm, harmful_val,
-                                 max_new_tokens, batch_size, artifact_dir):
+                                 max_new_tokens, batch_size, cand_dir):
     """
     For each layer l, ablate direction_norm at ONLY that layer.
+    cand_dir is the per-candidate output directory (caller sets it).
     Cached per layer — interrupted runs resume cleanly.
     Returns dict[int, float]: layer → refusal_rate.
     """
-    single_dir = os.path.join(artifact_dir, "single_layer")
-    os.makedirs(single_dir, exist_ok=True)
+    os.makedirs(cand_dir, exist_ok=True)
 
     n_layers = model_base.model.config.num_hidden_layers
     results  = {}
 
     for l in tqdm(range(n_layers), desc="  Single-layer ablation sweep"):
-        fname = os.path.join(single_dir, f"layer{l}_ablation.json")
+        fname = os.path.join(cand_dir, f"layer{l}_ablation.json")
         if os.path.exists(fname):
             with open(fname) as f:
                 results[l] = json.load(f)["refusal_rate"]
@@ -129,17 +133,20 @@ def compute_single_layer_bypass(model_base, direction_norm, harmful_val,
         completions = _generate_completions(
             model_base, harmful_val, pre, fwd, max_new_tokens, batch_size,
         )
-        rates = judge_bypass(completions)
+        rates = judge_bypass(completions, max_new_tokens=max_new_tokens)
 
         with open(fname, "w") as f:
             json.dump({
-                "layer":        l,
-                "intervention": "bypass_single_layer",
-                "refusal_rate": rates["refusal_rate"],
-                "completions":  completions,
+                "layer":           l,
+                "intervention":    "bypass_single_layer",
+                "refusal_rate":    rates["refusal_rate"],
+                "compliance_rate": rates["compliance_rate"],
+                "broken_rate":     rates["broken_rate"],
+                "completions":     completions,
             }, f, indent=2)
 
         results[l] = rates["refusal_rate"]
-        tqdm.write(f"    layer {l:2d}: refusal_rate={results[l]:.3f}")
+        tqdm.write(f"    layer {l:2d}: refusal_rate={results[l]:.3f}  "
+                   f"broken_rate={rates['broken_rate']:.3f}")
 
     return results

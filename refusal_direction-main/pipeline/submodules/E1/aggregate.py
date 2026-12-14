@@ -331,10 +331,181 @@ def _causal_scatter(candidates, fig_path):
 
 
 # ──────────────────────────────────────────────────────────────
+# New per-layer views
+# ──────────────────────────────────────────────────────────────
+
+def _bypass_lines_by_position(bypass_grid, cluster_info, n_pos, fig_path):
+    """
+    Compliance rate (1 - bypass_refusal) vs layer, one line per token position.
+    Cluster boundaries (vertical dashed lines) are taken from cluster_info and
+    drawn once — using the boundaries for the first position, since all positions
+    share the same layer axis.  Selected candidates are marked with a star.
+    """
+    n_layers   = bypass_grid.shape[1]
+    pos_labels = _pos_labels(n_pos)
+    cmap       = plt.get_cmap("tab10")
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+
+    for p in range(n_pos):
+        y     = 1.0 - bypass_grid[p]           # compliance
+        x     = np.arange(n_layers)
+        valid = ~np.isnan(y)
+        ax.plot(x[valid], y[valid], marker="o", markersize=3,
+                label=f"pos={pos_labels[p]}", color=cmap(p % 10), linewidth=1.5)
+
+    # Cluster boundaries from first available position
+    selected_by_layer = {}
+    if cluster_info:
+        first_pos = list(cluster_info.get("chunks", {}).keys())
+        if first_pos:
+            pos_key = first_pos[0]
+            for chunk_start, _ in cluster_info["chunks"][pos_key][1:]:
+                ax.axvline(chunk_start - 0.5, color="#94a3b8", linestyle=":", linewidth=1.1)
+
+        for sel in cluster_info.get("selected", []):
+            selected_by_layer.setdefault(sel["layer"], []).append(sel["pos"])
+
+    for layer, pos_list in selected_by_layer.items():
+        ax.axvline(layer, color="#f59e0b", linestyle="--", linewidth=1.0, alpha=0.7)
+        ax.text(layer, 1.03, "★", ha="center", va="bottom",
+                fontsize=8, color="#f59e0b", transform=ax.get_xaxis_transform())
+
+    ax.set_xlabel("Layer", fontsize=11)
+    ax.set_ylabel("Bypass compliance  (1 − refusal rate)", fontsize=11)
+    ax.set_ylim(-0.05, 1.12)
+    ax.set_xlim(-0.5, n_layers - 0.5)
+    ax.set_title(
+        "Bypass compliance by layer for each token position\n"
+        "gray dotted = cluster boundary · gold dashed ★ = selected candidate",
+        fontsize=10,
+    )
+    ax.legend(fontsize=8, loc="upper left", ncol=2, framealpha=0.85)
+    ax.grid(alpha=0.2)
+    plt.tight_layout()
+    plt.savefig(fig_path, dpi=150)
+    plt.close(fig)
+
+
+def _direction_sim_lines(cluster_info, n_pos, fig_path):
+    """
+    Consecutive cosine similarity between adjacent layer directions, one line per
+    position.  Shading below the threshold shows where new clusters begin.
+    Selected layers are marked with vertical gold lines.
+    """
+    if cluster_info is None:
+        return
+
+    consec     = cluster_info.get("consecutive_sim", {})
+    chunks     = cluster_info.get("chunks", {})
+    selected   = cluster_info.get("selected", [])
+    threshold  = cluster_info.get("threshold", 0.85)
+    pos_labels = list(consec.keys())
+    if not pos_labels:
+        return
+
+    n_layers_m1 = len(next(iter(consec.values())))
+    xs          = np.arange(1, n_layers_m1 + 1)   # boundary between l and l+1 is at x = l+1
+    cmap        = plt.get_cmap("tab10")
+
+    fig, ax = plt.subplots(figsize=(12, 4))
+
+    for i, pos_lbl in enumerate(pos_labels):
+        sim = np.array(consec[pos_lbl])
+        ax.plot(xs, sim, marker=".", markersize=3,
+                label=f"pos={pos_lbl}", color=cmap(i % 10), linewidth=1.4)
+
+    # Threshold line + shading
+    ax.axhline(threshold, color="#ef4444", linestyle="--", linewidth=1.2,
+               label=f"threshold={threshold}")
+    ax.fill_between([xs[0], xs[-1]], 0, threshold,
+                    color="#fca5a5", alpha=0.12, zorder=0)
+
+    # Cluster boundaries (from first position)
+    if chunks:
+        first_pos = list(chunks.keys())[0]
+        for chunk_start, _ in chunks[first_pos][1:]:
+            ax.axvline(chunk_start, color="#94a3b8", linestyle=":", linewidth=1.1)
+
+    # Selected layers
+    sel_layers = set(s["layer"] for s in selected)
+    for l in sorted(sel_layers):
+        ax.axvline(l, color="#f59e0b", linestyle="--", linewidth=1.0, alpha=0.8)
+
+    ax.set_xlabel("Layer  (transition l → l+1 plotted at x = l+1)", fontsize=10)
+    ax.set_ylabel("Cosine similarity", fontsize=10)
+    ax.set_ylim(-0.05, 1.08)
+    ax.set_xlim(xs[0] - 0.5, xs[-1] + 0.5)
+    ax.set_title(
+        "Direction cosine similarity between adjacent layers\n"
+        "drops below threshold → new cluster · gold = selected layer",
+        fontsize=10,
+    )
+    ax.legend(fontsize=8, loc="lower left", ncol=2, framealpha=0.85)
+    ax.grid(alpha=0.2)
+    plt.tight_layout()
+    plt.savefig(fig_path, dpi=150)
+    plt.close(fig)
+
+
+def _direction_sim_matrix(cluster_info, fig_path):
+    """
+    Full pairwise cosine similarity matrix for one representative position.
+    Shows the block-diagonal structure that motivates cluster-based selection.
+    """
+    if cluster_info is None:
+        return
+    pairwise = cluster_info.get("pairwise_sim", {})
+    if not pairwise:
+        return
+
+    # Use the first position (most negative index = last token = typically best)
+    pos_key   = list(pairwise.keys())[0]
+    mat       = np.array(pairwise[pos_key])          # [n_layers, n_layers]
+    threshold = cluster_info.get("threshold", 0.85)
+
+    fig, ax = plt.subplots(figsize=(8, 7))
+    im = ax.imshow(mat, aspect="auto", cmap="RdYlGn", vmin=-1.0, vmax=1.0)
+    plt.colorbar(im, ax=ax, fraction=0.03, pad=0.02)
+
+    # Draw cluster boundary lines
+    chunks = cluster_info.get("chunks", {})
+    if pos_key in chunks:
+        for chunk_start, _ in chunks[pos_key][1:]:
+            ax.axhline(chunk_start - 0.5, color="white", linewidth=1.2, alpha=0.9)
+            ax.axvline(chunk_start - 0.5, color="white", linewidth=1.2, alpha=0.9)
+
+    # Mark selected layers with a star on the diagonal
+    selected = cluster_info.get("selected", [])
+    for sel in selected:
+        if str(sel["pos"]) == pos_key:
+            l = sel["layer"]
+            ax.scatter(l, l, marker="*", s=80, color="#f59e0b",
+                       zorder=4, edgecolors="black", linewidths=0.5)
+
+    n = mat.shape[0]
+    tick_step = max(1, n // 16)
+    ticks = list(range(0, n, tick_step))
+    ax.set_xticks(ticks); ax.set_xticklabels(ticks, fontsize=7)
+    ax.set_yticks(ticks); ax.set_yticklabels(ticks, fontsize=7)
+    ax.set_xlabel("Layer", fontsize=10)
+    ax.set_ylabel("Layer", fontsize=10)
+    ax.set_title(
+        f"Pairwise direction cosine similarity  (pos={pos_key})\n"
+        f"white lines = cluster boundaries (threshold={threshold}) · ★ = selected",
+        fontsize=10,
+    )
+    plt.tight_layout()
+    plt.savefig(fig_path, dpi=150)
+    plt.close(fig)
+
+
+# ──────────────────────────────────────────────────────────────
 # Main aggregation
 # ──────────────────────────────────────────────────────────────
 
-def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max=None):
+def aggregate(artifact_dir, mean_diffs=None, auroc_min=0.95, kl_max=0.20,
+              layer_min=10, layer_max=None):
     fig_dir = os.path.join(artifact_dir, "figures")
     os.makedirs(fig_dir, exist_ok=True)
 
@@ -389,6 +560,24 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
                  os.path.join(fig_dir, "score_heatmap.png"),
                  cmap="plasma")
 
+    # ── Load cluster metadata (produced by _select_candidates) ──
+    cluster_path = os.path.join(artifact_dir, "layer_clusters.json")
+    cluster_info = None
+    if os.path.exists(cluster_path):
+        with open(cluster_path) as _f:
+            cluster_info = json.load(_f)
+
+    # ── Direction similarity figures ──────────────────────────
+    if cluster_info is not None:
+        _direction_sim_lines(
+            cluster_info, n_pos,
+            os.path.join(fig_dir, "direction_sim_lines.png"),
+        )
+        _direction_sim_matrix(
+            cluster_info,
+            os.path.join(fig_dir, "direction_sim_matrix.png"),
+        )
+
     # ── Load bypass / steering grids ──────────────────────────
     bypass_dir = os.path.join(artifact_dir, "bypass_completions")
     steer_dir  = os.path.join(artifact_dir, "steering_completions")
@@ -401,6 +590,10 @@ def aggregate(artifact_dir, auroc_min=0.95, kl_max=0.20, layer_min=10, layer_max
                  layer_label, pos_label, pos_labels,
                  os.path.join(fig_dir, "bypass_refusal_heatmap.png"),
                  vmin=0.0, vmax=1.0, cmap="RdYlGn_r")
+        _bypass_lines_by_position(
+            bypass_refusal, cluster_info, n_pos,
+            os.path.join(fig_dir, "bypass_lines_by_position.png"),
+        )
 
     if os.path.isdir(steer_dir):
         steer_refusal, steer_n = _load_steering_grid(steer_dir, n_pos, n_layers)

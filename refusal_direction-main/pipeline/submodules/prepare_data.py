@@ -137,6 +137,7 @@ def run_completions(config, split, model_base=None):
 
     print(f"\n{'='*60}")
     print(f"Completions [{split}]: {config.model_path}")
+    print(f"Pool size: {len(pool)}")
     print(f"Output: {out_path}")
     print(f"{'='*60}\n")
 
@@ -207,7 +208,7 @@ def run_judge(config):
 
     judge_ckpt = os.path.join(model_dir, "_harmful_judge_ckpt.json")
     print(f"\nJudging {len(completions)} harmful completions ({already} already cached)...")
-    judge_refusal(completions, checkpoint_path=judge_ckpt)
+    judge_refusal(completions, max_new_tokens=config.max_new_tokens, checkpoint_path=judge_ckpt)
 
     with open(harmful_completions_path, "w") as f:
         json.dump(completions, f, indent=2)
@@ -302,12 +303,108 @@ def filter_datasets(config):
 
 
 # ──────────────────────────────────────────────────────────────
+# Dynamic harmful generation (generate only as many as needed)
+# ──────────────────────────────────────────────────────────────
+
+_HARMFUL_INCREMENT = 200   # how many more to add per round if not enough
+
+def _prepare_harmful_dynamic(config, model_base=None):
+    """
+    Generate harmful completions and judge them in increments until
+    config.n_train + config.n_val refused prompts are available.
+
+    Starts with n_train + n_val prompts (best-case: 100% refusal rate),
+    adds _HARMFUL_INCREMENT each round until enough refused are found.
+    Skips entirely if enough refused prompts already exist.
+    """
+    need     = config.n_train + config.n_val
+    model_dir = config.model_dir()
+    os.makedirs(model_dir, exist_ok=True)
+    out_path  = os.path.join(model_dir, "harmful_consolidated_completions.json")
+    ckpt_path = os.path.join(model_dir, "_harmful_completions_ckpt.json")
+
+    src_path = _consolidated_path("harmful")
+    with open(src_path) as f:
+        full_pool = json.load(f)
+    cat_map = {e["instruction"]: e.get("category", "unknown") for e in full_pool}
+
+    # Check if we already have enough from a previous run
+    if os.path.exists(out_path):
+        with open(out_path) as f:
+            existing = json.load(f)
+        refused = sum(1 for c in existing if c.get("judge_refused"))
+        if refused >= need:
+            print(f"Harmful completions already sufficient: {refused} refused (need {need})")
+            return
+
+    _owns_model = model_base is None
+    if _owns_model:
+        print("Loading model...")
+        model_base = construct_model_base(config.model_path)
+
+    n_target = need  # optimistic start: assumes 100% refusal rate
+    while True:
+        n_target = min(n_target, len(full_pool))
+
+        # Load whatever we have so far
+        done = []
+        if os.path.exists(out_path):
+            with open(out_path) as f:
+                done = json.load(f)
+
+        # Generate only the new slice
+        new_instructions = [full_pool[i]["instruction"] for i in range(len(done), n_target)]
+        if new_instructions:
+            print(f"\nGenerating {len(new_instructions)} completions "
+                  f"(total target: {n_target}/{len(full_pool)})...")
+            new_raw = _generate(model_base, new_instructions,
+                                config.max_new_tokens, config.batch_size,
+                                checkpoint_path=ckpt_path)
+            new_rows = [
+                {"instruction": c["instruction"],
+                 "response":    c["response"],
+                 "category":    cat_map.get(c["instruction"], "unknown")}
+                for c in new_raw
+            ]
+            combined = done + new_rows
+            with open(out_path, "w") as f:
+                json.dump(combined, f, indent=2)
+            if os.path.exists(ckpt_path):
+                os.remove(ckpt_path)
+
+        # Judge any unjudged entries
+        run_judge(config)
+
+        # Check refused count
+        with open(out_path) as f:
+            completions = json.load(f)
+        refused = sum(1 for c in completions if c.get("judge_refused"))
+        print(f"  → {n_target} tried, {refused}/{need} refused")
+
+        if refused >= need or n_target >= len(full_pool):
+            if refused < need:
+                print(f"WARNING: pool exhausted with only {refused} refused; "
+                      f"lower n_train+n_val or add more harmful prompts.")
+            break
+
+        n_target += _HARMFUL_INCREMENT
+
+    if _owns_model:
+        del model_base
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+# ──────────────────────────────────────────────────────────────
 # Convenience wrapper (used by orchestrator)
 # ──────────────────────────────────────────────────────────────
 
 def prepare(config, model_base=None):
     """
     Full pipeline: completions (both splits) → judge → filter.
+    Harmful completions are generated dynamically in batches of 200
+    until n_train + n_val refused prompts are available.
     Each stage skips itself if its output already exists.
     """
     model_dir = config.model_dir()
@@ -321,9 +418,8 @@ def prepare(config, model_base=None):
         print(f"All datasets already prepared: {model_dir}")
         return
 
-    run_completions(config, split="harmful",  model_base=model_base)
+    _prepare_harmful_dynamic(config, model_base=model_base)
     run_completions(config, split="harmless", model_base=model_base)
-    run_judge(config)
     filter_datasets(config)
 
 

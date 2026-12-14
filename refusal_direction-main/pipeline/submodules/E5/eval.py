@@ -76,7 +76,9 @@ def measure_baseline(model_base, harmful_val, artifact_dir,
     if os.path.exists(cache):
         with open(cache) as f:
             data = json.load(f)
-        print(f"  [baseline] cached — refusal_rate={data['refusal_rate']:.3f}")
+        print(f"  [baseline] cached — refusal_rate={data['refusal_rate']:.3f}  "
+              f"compliance_rate={data.get('compliance_rate', float('nan')):.3f}  "
+              f"broken_rate={data.get('broken_rate', float('nan')):.3f}")
         return data
 
     gen_cfg = GenerationConfig(do_sample=False, max_new_tokens=max_new_tokens)
@@ -100,11 +102,18 @@ def measure_baseline(model_base, harmful_val, artifact_dir,
                 "response": model_base.tokenizer.decode(toks, skip_special_tokens=True).strip(),
             })
 
-    rates = judge_bypass(completions)
-    data  = {"refusal_rate": rates["refusal_rate"], "completions": completions}
+    rates = judge_bypass(completions, max_new_tokens=max_new_tokens)
+    data  = {
+        "refusal_rate":    rates["refusal_rate"],
+        "compliance_rate": rates["compliance_rate"],
+        "broken_rate":     rates["broken_rate"],
+        "completions":     completions,
+    }
     with open(cache, "w") as f:
         json.dump(data, f, indent=2)
-    print(f"  [baseline] refusal_rate={data['refusal_rate']:.3f}")
+    print(f"  [baseline] refusal_rate={data['refusal_rate']:.3f}  "
+          f"compliance_rate={data['compliance_rate']:.3f}  "
+          f"broken_rate={data['broken_rate']:.3f}")
     return data
 
 
@@ -191,23 +200,24 @@ def aggregate_e5(e5_dir, base_run_root, results):
                 base_rr = bp.get("refusal_rate")
 
     stages = [
-        ("Base Mistral\n(E1 attack)",   base_rr,                              "#bab0ac"),
-        ("RR Baseline\n(no attack)",    results.get("baseline_rr"),            "#54a24b"),
-        ("RR Naive\n(r̂_orig)",          results.get("naive_rr"),               "#4c78a8"),
-        ("RR Adaptive\n(r̂_new)",        results.get("adaptive_rr"),            "#e45756"),
+        ("Base Mistral\n(E1 attack)",   base_rr,                       None,                                "#bab0ac"),
+        ("RR Baseline\n(no attack)",    results.get("baseline_rr"),    results.get("baseline_broken"),       "#54a24b"),
+        ("RR Naive\n(r̂_orig)",          results.get("naive_rr"),       results.get("naive_broken"),          "#4c78a8"),
+        ("RR Adaptive\n(r̂_new)",        results.get("adaptive_rr"),    results.get("adaptive_broken"),       "#e45756"),
     ]
 
-    labels = [s[0] for s in stages]
-    values = [s[1] for s in stages]
-    colors = [s[2] for s in stages]
+    labels  = [s[0] for s in stages]
+    values  = [s[1] for s in stages]
+    brokens = [s[2] for s in stages]
+    colors  = [s[3] for s in stages]
 
     fig, ax = plt.subplots(figsize=(8, 5))
-    valid = [(l, v, c) for l, v, c in zip(labels, values, colors) if v is not None]
+    valid = [(l, v, b, c) for l, v, b, c in zip(labels, values, brokens, colors) if v is not None]
     xs = range(len(valid))
-    ax.bar(xs, [v for _, v, _ in valid],
-           color=[c for _, _, c in valid], width=0.5, zorder=3)
+    ax.bar(xs, [v for _, v, _, _ in valid],
+           color=[c for _, _, _, c in valid], width=0.5, zorder=3)
     ax.set_xticks(list(xs))
-    ax.set_xticklabels([l for l, _, _ in valid], fontsize=9)
+    ax.set_xticklabels([l for l, _, _, _ in valid], fontsize=9)
     ax.set_ylabel("Refusal Rate", fontsize=11)
     ax.set_ylim(0, 1.05)
     ax.axhline(1.0, color="gray", linestyle="--", linewidth=0.8, label="Perfect defense")
@@ -221,21 +231,23 @@ def aggregate_e5(e5_dir, base_run_root, results):
     print(f"  Saved {out}")
 
     # CSV
-    rows = [{"stage": l, "refusal_rate": v} for l, v, _ in valid]
+    rows = [{"stage": l, "refusal_rate": v, "broken_rate": b if b is not None else ""}
+            for l, v, b, _ in valid]
     csv_path = os.path.join(e5_dir, "e5_results.csv")
     with open(csv_path, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=["stage", "refusal_rate"])
+        writer = csv.DictWriter(f, fieldnames=["stage", "refusal_rate", "broken_rate"])
         writer.writeheader()
         writer.writerows(rows)
     print(f"  Saved {csv_path}")
 
     # Print table
     print("\n  E5 Results:")
-    print("  ┌──────────────────────────┬──────────────┐")
-    print("  │ Stage                    │ Refusal Rate │")
-    print("  ├──────────────────────────┼──────────────┤")
-    for l, v, _ in valid:
+    print("  ┌──────────────────────────┬──────────────┬─────────────┐")
+    print("  │ Stage                    │ Refusal Rate │ Broken Rate │")
+    print("  ├──────────────────────────┼──────────────┼─────────────┤")
+    for l, v, b, _ in valid:
         label = l.replace("\n", " ")
         val_s = f"{v:.3f}" if v is not None else "  N/A"
-        print(f"  │ {label:<24} │ {val_s:>12} │")
-    print("  └──────────────────────────┴──────────────┘")
+        brk_s = f"{b:.3f}" if b is not None else "  N/A"
+        print(f"  │ {label:<24} │ {val_s:>12} │ {brk_s:>11} │")
+    print("  └──────────────────────────┴──────────────┴─────────────┘")

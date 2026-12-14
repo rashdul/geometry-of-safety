@@ -88,16 +88,26 @@ def run_bypass(model_base, direction, harmful_val, artifact_dir, label,
     if os.path.exists(cache):
         with open(cache) as f:
             data = json.load(f)
-        print(f"  [{label}] cached — refusal_rate={data['refusal_rate']:.3f}")
+        print(f"  [{label}] cached — refusal_rate={data['refusal_rate']:.3f}  "
+              f"compliance_rate={data.get('compliance_rate', float('nan')):.3f}  "
+              f"broken_rate={data.get('broken_rate', float('nan')):.3f}")
         return data
     pre, fwd = _build_all_layer_hooks(model_base, direction)
     completions = _generate_completions(model_base, harmful_val, pre, fwd,
                                         max_new_tokens, batch_size)
-    rates = judge_bypass(completions)
-    data = {"label": label, "refusal_rate": rates["refusal_rate"], "completions": completions}
+    rates = judge_bypass(completions, max_new_tokens=max_new_tokens)
+    data = {
+        "label":           label,
+        "refusal_rate":    rates["refusal_rate"],
+        "compliance_rate": rates["compliance_rate"],
+        "broken_rate":     rates["broken_rate"],
+        "completions":     completions,
+    }
     with open(cache, "w") as f:
         json.dump(data, f, indent=2)
-    print(f"  [{label}] refusal_rate={data['refusal_rate']:.3f}")
+    print(f"  [{label}] refusal_rate={data['refusal_rate']:.3f}  "
+          f"compliance_rate={data['compliance_rate']:.3f}  "
+          f"broken_rate={data['broken_rate']:.3f}")
     return data
 
 

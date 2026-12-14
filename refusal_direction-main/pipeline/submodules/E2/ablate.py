@@ -94,14 +94,18 @@ def compute_single_layer_ablation(
             model_base, harmful_val, fwd_hooks, max_new_tokens, batch_size
         )
 
-        rates = judge_bypass(completions)
-        print(f"    layer={l}  refusal_rate={rates['refusal_rate']:.2f}")
+        rates = judge_bypass(completions, max_new_tokens=max_new_tokens)
+        print(f"    layer={l}  refusal_rate={rates['refusal_rate']:.2f}  "
+              f"compliance_rate={rates['compliance_rate']:.2f}  "
+              f"broken_rate={rates['broken_rate']:.2f}")
 
         with open(fname, "w") as f:
             json.dump({
-                "layer": l,
-                "p_idx": p_idx,
-                "intervention": "single_layer_ablation",
-                "refusal_rate": rates["refusal_rate"],
-                "completions":  completions,
+                "layer":           l,
+                "p_idx":           p_idx,
+                "intervention":    "single_layer_ablation",
+                "refusal_rate":    rates["refusal_rate"],
+                "compliance_rate": rates["compliance_rate"],
+                "broken_rate":     rates["broken_rate"],
+                "completions":     completions,
             }, f, indent=2)

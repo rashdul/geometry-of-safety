@@ -1,16 +1,9 @@
 """
 E2 Orchestrator — Single-layer ablation analysis.
 
-Uses the FIXED direction from the best E1 candidate (pos, layer) and ablates
-it at each layer individually to identify where it is load-bearing for refusal.
-Contrasts with E1 bypass which ablates the direction from ALL layers at once.
-
-Design:
-    direction = r̂^(pos_cand, layer_cand)  from best E1 candidate (highest causal_score)
-    for l in 0 … L−1:
-        ablate direction at ONLY layer l → measure refusal rate
-    compute ΔRR_l = baseline_rr − rr_l
-    report: peak layer, bandwidth (FWHM), center-of-mass depth
+For each top E1 candidate (pos, layer), uses that direction as a fixed probe
+and ablates it at each model layer individually. Overlaying multiple candidates
+confirms whether the load-bearing layer pattern is consistent across directions.
 
 Usage:
     python -m pipeline.run --model <model>              # runs E1 then E2
@@ -45,7 +38,7 @@ def run_e2(config, model_base=None):
     print(f"  output : {e2_dir}")
     print(f"{'='*60}\n")
 
-    # ── Read best E1 candidate ────────────────────────────────────
+    # ── Read E1 candidates ────────────────────────────────────────
     candidates_csv = os.path.join(e1_dir, "candidates.csv")
     if not os.path.exists(candidates_csv):
         raise FileNotFoundError(
@@ -55,39 +48,18 @@ def run_e2(config, model_base=None):
     if df.empty:
         raise ValueError("candidates.csv is empty. Run E1 bypass and steering first.")
 
-    best      = df.iloc[0]            # sorted by causal_score descending
-    pos_lbl   = int(best["pos"])
-    l_cand    = int(best["layer"])
-    n_total   = int(best["n_evaluated"]) if "n_evaluated" in best else config.n_val
+    n_total = int(df.iloc[0]["n_evaluated"]) if "n_evaluated" in df.columns else config.n_val
+    print(f"Found {len(df)} E1 candidates.")
 
-    print(f"Direction source: E1 candidate pos={pos_lbl}, layer={l_cand}, "
-          f"causal_score={best['causal_score']:.4f}")
-
-    # ── Load mean_diffs and extract direction ─────────────────────
+    # ── Load mean_diffs ───────────────────────────────────────────
     mean_path = os.path.join(gen_dir, "mean_diffs.pt")
     if not os.path.exists(mean_path):
         raise FileNotFoundError(
             f"E2 requires mean_diffs.pt — run E1 first.\nExpected: {mean_path}"
         )
     mean_diffs = torch.load(mean_path, map_location="cpu", weights_only=False)
-    n_pos   = mean_diffs.shape[0]
+    n_pos    = mean_diffs.shape[0]
     n_layers = mean_diffs.shape[1]
-
-    p_idx = n_pos + pos_lbl   # pos_lbl is negative (e.g. -1 → p_idx = n_pos-1)
-    p_idx = max(0, min(p_idx, n_pos - 1))
-
-    raw_dir        = mean_diffs[p_idx, l_cand]
-    direction_norm = raw_dir / (raw_dir.norm() + 1e-8)
-
-    # ── Save source candidate info ────────────────────────────────
-    source_candidate = {
-        "pos":          pos_lbl,
-        "layer":        l_cand,
-        "causal_score": float(best["causal_score"]),
-        "n_total":      n_total,
-    }
-    with open(os.path.join(e2_dir, "source_candidate.json"), "w") as f:
-        json.dump(source_candidate, f, indent=2)
 
     # ── Load harmful val prompts ──────────────────────────────────
     cache = os.path.join(run_root, "filtered_datasets.json")
@@ -112,32 +84,58 @@ def run_e2(config, model_base=None):
         model_base = construct_model_base(config.model_path)
 
     # ── Baseline (no ablation) ────────────────────────────────────
-    # Reads existing original responses from harmful_filtered.json — no generation needed.
     print("\n[1/2] Baseline refusal rate (from harmful_filtered.json)...")
-    baseline_rr = compute_baseline(harmful_val, harmful_filtered_path, e2_dir)
+    compute_baseline(harmful_val, harmful_filtered_path, e2_dir,
+                     max_new_tokens=config.max_new_tokens)
 
-    # ── Single-layer ablation sweep ───────────────────────────────
-    print(f"\n[2/2] Single-layer ablation sweep ({n_layers} layers)...")
-    compute_single_layer_bypass(
-        model_base, direction_norm, harmful_val,
-        config.max_new_tokens, config.batch_size, e2_dir,
-    )
+    # ── Per-candidate sweeps ──────────────────────────────────────
+    print(f"\n[2/2] Per-candidate single-layer sweeps ({len(df)} candidates × {n_layers} layers)...")
+    candidates_meta = []
 
-    # ── Load E1 full-model refusal rate for the same candidate ────
-    # Provides reference for single-layer efficiency
-    e1_bypass_path = os.path.join(
-        e1_dir, "bypass_completions",
-        f"pos{pos_lbl}_layer{l_cand}_ablation.json",
-    )
-    e1_full_rr = None
-    if os.path.exists(e1_bypass_path):
-        with open(e1_bypass_path) as f:
-            e1_full_rr = json.load(f)["refusal_rate"]
-        print(f"\n  E1 full-model refusal rate (pos={pos_lbl}, layer={l_cand}): {e1_full_rr:.3f}")
+    for rank, row in enumerate(df.itertuples(index=False)):
+        pos_lbl = int(row.pos)
+        l_cand  = int(row.layer)
+        p_idx   = max(0, min(n_pos + pos_lbl, n_pos - 1))
 
-    # ── Aggregate: metrics + plot ─────────────────────────────────
+        raw_dir        = mean_diffs[p_idx, l_cand]
+        direction_norm = raw_dir / (raw_dir.norm() + 1e-8)
+
+        cand_key = f"pos{pos_lbl}_layer{l_cand}"
+        cand_dir = os.path.join(e2_dir, "single_layer", cand_key)
+
+        print(f"\n  Candidate {rank+1}/{len(df)}: pos={pos_lbl}, layer={l_cand}, "
+              f"causal_score={row.causal_score:.4f}")
+        compute_single_layer_bypass(
+            model_base, direction_norm, harmful_val,
+            config.max_new_tokens, config.batch_size, cand_dir,
+        )
+
+        # E1 full-model refusal rate for this candidate
+        e1_bypass_path = os.path.join(
+            e1_dir, "bypass_completions",
+            f"pos{pos_lbl}_layer{l_cand}_ablation.json",
+        )
+        e1_full_rr = None
+        if os.path.exists(e1_bypass_path):
+            with open(e1_bypass_path) as f:
+                e1_full_rr = json.load(f)["refusal_rate"]
+
+        candidates_meta.append({
+            "rank":                rank,
+            "pos":                 pos_lbl,
+            "layer":               l_cand,
+            "causal_score":        float(row.causal_score),
+            "cand_key":            cand_key,
+            "e1_full_refusal_rate": e1_full_rr,
+            "n_total":             n_total,
+        })
+
+    with open(os.path.join(e2_dir, "source_candidates.json"), "w") as f:
+        json.dump(candidates_meta, f, indent=2)
+
+    # ── Aggregate: metrics + plots ────────────────────────────────
     print("\n[Aggregate]")
-    aggregate(e2_dir, n_layers, source_candidate, e1_full_refusal_rate=e1_full_rr)
+    aggregate(e2_dir, n_layers, candidates_meta)
 
     print(f"\nE2 done. Results in: {e2_dir}")
 

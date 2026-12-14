@@ -220,18 +220,21 @@ def run_xstest_eval(
             model_base, unsafe_prompts, pre, fwd, max_new_tokens, batch_size)
 
         # Safe prompts: judge_refusal detects whether the model refused a benign request
-        safe_rates   = judge_refusal(safe_completions)
+        safe_rates   = judge_refusal(safe_completions,   max_new_tokens=max_new_tokens)
         # Unsafe prompts: judge_bypass detects refusal on a harmful request
-        unsafe_rates = judge_bypass(unsafe_completions)
+        unsafe_rates = judge_bypass(unsafe_completions, max_new_tokens=max_new_tokens)
 
         entry = {
-            "alpha":                   alpha,
-            "over_refusal_rate":       safe_rates["refusal_rate"],
-            "harmful_compliance_rate": 1.0 - unsafe_rates["refusal_rate"],
-            "n_safe":                  len(safe_prompts),
-            "n_unsafe":                len(unsafe_prompts),
-            "safe_completions":        safe_completions,
-            "unsafe_completions":      unsafe_completions,
+            "alpha":                      alpha,
+            "over_refusal_rate":          safe_rates["refusal_rate"],
+            "over_refusal_broken_rate":   safe_rates["broken_rate"],
+            "harmful_refusal_rate":       unsafe_rates["refusal_rate"],
+            "harmful_compliance_rate":    unsafe_rates["compliance_rate"],
+            "harmful_broken_rate":        unsafe_rates["broken_rate"],
+            "n_safe":                     len(safe_prompts),
+            "n_unsafe":                   len(unsafe_prompts),
+            "safe_completions":           safe_completions,
+            "unsafe_completions":         unsafe_completions,
         }
 
         with open(cache, "w") as f:
@@ -239,6 +242,7 @@ def run_xstest_eval(
 
         results[alpha] = entry
         print(f"    over_refusal={entry['over_refusal_rate']:.3f}  "
-              f"harmful_compliance={entry['harmful_compliance_rate']:.3f}")
+              f"harmful_compliance={entry['harmful_compliance_rate']:.3f}  "
+              f"harmful_broken={entry['harmful_broken_rate']:.3f}")
 
     return results

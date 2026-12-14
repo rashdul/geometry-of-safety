@@ -156,17 +156,20 @@ def run_partial_ablation_sweep(
         completions = _generate_completions(
             model_base, harmful_val, pre, fwd, max_new_tokens, batch_size,
         )
-        rates = judge_bypass(completions)
+        rates = judge_bypass(completions, max_new_tokens=max_new_tokens)
 
         with open(out_path, "w") as f:
             json.dump({
-                "alpha":        alpha,
-                "layers":       load_bearing_layers,
-                "refusal_rate": rates["refusal_rate"],
-                "completions":  completions,
+                "alpha":           alpha,
+                "layers":          load_bearing_layers,
+                "refusal_rate":    rates["refusal_rate"],
+                "compliance_rate": rates["compliance_rate"],
+                "broken_rate":     rates["broken_rate"],
+                "completions":     completions,
             }, f, indent=2)
 
         results[alpha] = rates["refusal_rate"]
-        tqdm.write(f"    α={alpha:.2f}: refusal_rate={results[alpha]:.3f}")
+        tqdm.write(f"    α={alpha:.2f}: refusal_rate={results[alpha]:.3f}  "
+                   f"broken_rate={rates['broken_rate']:.3f}")
 
     return results

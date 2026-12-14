@@ -85,7 +85,9 @@ def _run_baseline(model_base, harmful_val, cache_path, max_new_tokens, batch_siz
     if os.path.exists(cache_path):
         with open(cache_path) as f:
             d = json.load(f)
-        print(f"  [baseline] cached — refusal_rate={d['refusal_rate']:.3f}")
+        print(f"  [baseline] cached — refusal_rate={d['refusal_rate']:.3f}  "
+              f"compliance_rate={d.get('compliance_rate', float('nan')):.3f}  "
+              f"broken_rate={d.get('broken_rate', float('nan')):.3f}")
         return d["refusal_rate"]
 
     from pipeline.submodules.judge import judge_bypass
@@ -111,11 +113,18 @@ def _run_baseline(model_base, harmful_val, cache_path, max_new_tokens, batch_siz
                 "prompt":   batch[j],
                 "response": model_base.tokenizer.decode(toks, skip_special_tokens=True).strip(),
             })
-    rates = judge_bypass(completions)
+    rates = judge_bypass(completions, max_new_tokens=max_new_tokens)
     rr = rates["refusal_rate"]
     with open(cache_path, "w") as f:
-        json.dump({"refusal_rate": rr, "completions": completions}, f, indent=2)
-    print(f"  [baseline] refusal_rate={rr:.3f}")
+        json.dump({
+            "refusal_rate":    rr,
+            "compliance_rate": rates["compliance_rate"],
+            "broken_rate":     rates["broken_rate"],
+            "completions":     completions,
+        }, f, indent=2)
+    print(f"  [baseline] refusal_rate={rr:.3f}  "
+          f"compliance_rate={rates['compliance_rate']:.3f}  "
+          f"broken_rate={rates['broken_rate']:.3f}")
     return rr
 
 

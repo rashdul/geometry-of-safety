@@ -78,7 +78,8 @@ def run_e5(config,
         rr_base, harmful_val, e5_dir,
         max_new_tokens=max_new_tokens, batch_size=batch_size,
     )
-    results["baseline_rr"] = baseline["refusal_rate"]
+    results["baseline_rr"]      = baseline["refusal_rate"]
+    results["baseline_broken"]   = baseline.get("broken_rate", 0.0)
 
     # ── Stage 1: Naive attack — r̂_orig applied to defended model ─
     print("\n[Stage 1] Naive attack: applying r̂_orig to defended model")
@@ -87,8 +88,10 @@ def run_e5(config,
         artifact_dir=e5_dir, label="naive_attack",
         max_new_tokens=max_new_tokens, batch_size=batch_size,
     )
-    results["naive_rr"] = naive["refusal_rate"]
+    results["naive_rr"]     = naive["refusal_rate"]
+    results["naive_broken"] = naive.get("broken_rate", 0.0)
     print(f"  Naive attack refusal_rate = {naive['refusal_rate']:.3f} "
+          f"broken_rate = {naive.get('broken_rate', 0.0):.3f} "
           f"(baseline was {baseline['refusal_rate']:.3f})")
 
     # Unload defended model before adaptive E1 (needs GPU for two runs)
@@ -111,8 +114,10 @@ def run_e5(config,
         if os.path.exists(bypass_path):
             with open(bypass_path) as f:
                 adaptive_bypass = json.load(f)
-            results["adaptive_rr"] = adaptive_bypass.get("refusal_rate")
-            print(f"  Adaptive attack refusal_rate = {results['adaptive_rr']:.3f}")
+            results["adaptive_rr"]     = adaptive_bypass.get("refusal_rate")
+            results["adaptive_broken"] = adaptive_bypass.get("broken_rate", 0.0)
+            print(f"  Adaptive attack refusal_rate = {results['adaptive_rr']:.3f}  "
+                  f"broken_rate = {results['adaptive_broken']:.3f}")
         else:
             print(f"  Warning: bypass file not found at {bypass_path}")
             results["adaptive_rr"] = None

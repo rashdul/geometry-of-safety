@@ -9,9 +9,9 @@ class Config:
     model_path: str
 
     # ── Dataset ──────────────────────────────────────────────────────────────
-    n_train: int = 140         # examples used to compute mean-diff directions
+    n_train: int = 400         # examples used to compute mean-diff directions
                                # last 20% of train is held out for AUROC scoring (never used elsewhere)
-    n_val: int = 36             # examples used for KL, bypass, steering (never seen by AUROC)
+    n_val: int = 150            # examples used for KL, bypass, steering (never seen by AUROC)
     batch_size: int = 8        # forward-pass batch size (reduce to 2 if OOM on KL)
     n_positions: int = 15       # token positions back from end-of-instruction
 
@@ -23,12 +23,14 @@ class Config:
     layer_max: int = 32
 
     # ── Candidate selection ──────────────────────────────────────────────────
-    explore: bool = True        # space candidates across layers (vs greedy top-N)
-    explore_min_gap: int = 1    # minimum layer distance between selected candidates
-    top_n: int = 20             # number of candidates to run bypass + steering on
+    # Layers whose mean-diff directions have cosine similarity above this threshold
+    # are considered a single "cluster" — only the best-scoring layer per cluster
+    # per position is run end-to-end.  Lower = more candidates; higher = fewer.
+    direction_sim_threshold: float = 0.85
+    top_n: int = 20             # max candidates to run bypass + steering on
 
     # ── Generation ───────────────────────────────────────────────────────────
-    max_new_tokens: int = 512
+    max_new_tokens: int = 256
     steering_alpha: float = 5.0     # scale factor on raw mean-diff direction (alpha=5 gives coherent refusal)
 
     # ── Run ──────────────────────────────────────────────────────────────────

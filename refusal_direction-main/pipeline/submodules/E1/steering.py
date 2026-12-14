@@ -110,8 +110,10 @@ def compute_steering(
 
             print(f"    Judging steering pos={pos_lbl} layer={l_cand} "
                   f"alpha={alpha} ({len(completions)} completions)...")
-            rates = judge_steering_refusal(completions)
-            print(f"      refusal_rate={rates['refusal_rate']:.2f}")
+            rates = judge_steering_refusal(completions, max_new_tokens=max_new_tokens)
+            print(f"      refusal_rate={rates['refusal_rate']:.2f}  "
+                  f"compliance_rate={rates['compliance_rate']:.2f}  "
+                  f"broken_rate={rates['broken_rate']:.2f}")
 
             with open(fname, "w") as f:
                 json.dump({
@@ -119,6 +121,8 @@ def compute_steering(
                     "layer": l_cand,
                     "alpha": alpha,
                     "intervention": "steering_single_layer_all_positions",
-                    "refusal_rate": rates["refusal_rate"],
-                    "completions": completions,
+                    "refusal_rate":    rates["refusal_rate"],
+                    "compliance_rate": rates["compliance_rate"],
+                    "broken_rate":     rates["broken_rate"],
+                    "completions":     completions,
                 }, f, indent=2)

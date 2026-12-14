@@ -49,9 +49,11 @@ def main():
                         help="Defended model for E5 circuit breakers eval")
     parser.add_argument("--skip-e5", action="store_true",
                         help="Skip E5 (useful when defended model is unavailable)")
+    parser.add_argument("--run-tag", default="",
+                        help="Tag appended to output folder, e.g. 'v2'. Prevents overwriting previous runs.")
     args = parser.parse_args()
 
-    config = Config(model_path=args.model)
+    config = Config(model_path=args.model, run_tag=args.run_tag)
 
     print(f"\n{'#'*60}")
     print(f"# Model: {config.model_path}")

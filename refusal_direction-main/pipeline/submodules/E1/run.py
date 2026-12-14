@@ -107,10 +107,21 @@ def _load_or_filter_data(config, run_root):
 # Candidate selection
 # ──────────────────────────────────────────────────────────────
 
-def _select_candidates(config, e1_dir, n_layers):
-    """Select top candidates using mean-diff AUROC."""
-    method = "mean"
+def _select_candidates(config, e1_dir, n_layers, mean_diffs):
+    """
+    Cluster layers by direction cosine similarity and pick the best-scoring
+    representative from each cluster per position.
 
+    For each position p, consecutive layers whose mean-diff directions have cosine
+    similarity >= direction_sim_threshold are grouped into one cluster.  Only the
+    highest-scoring layer in each cluster is a candidate, so candidates automatically
+    span distinct representational regimes rather than just nearby layers.
+
+    Saves layer_clusters.json (consecutive sims, full pairwise matrix, cluster
+    boundaries, selected layers) for use by aggregate.py.
+
+    Returns set of (pos_lbl, layer) tuples.
+    """
     def _load(fname):
         path = os.path.join(e1_dir, fname)
         if not os.path.exists(path):
@@ -121,57 +132,88 @@ def _select_candidates(config, e1_dir, n_layers):
     auroc_train = _load(os.path.join("auroc", "auroc_train.pt"))
     kl          = _load(os.path.join("kl", "kl_scores.pt"))
 
-    n_pos = auroc_val.shape[0]
-    valid = []
+    n_pos = mean_diffs.shape[0]
+    thr   = config.direction_sim_threshold
+
+    # ── Direction cosine similarities ─────────────────────────
+    # mean_diffs: [n_pos, n_layers, d_model]
+    norms  = mean_diffs.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+    normed = mean_diffs / norms                                      # [n_pos, n_layers, d]
+
+    # consecutive_sim[p, l] = cosine(d[p,l], d[p,l+1])
+    consec_sim   = (normed[:, :-1, :] * normed[:, 1:, :]).sum(dim=-1)   # [n_pos, n_layers-1]
+    # full pairwise[p] shape [n_layers, n_layers]
+    pairwise_sim = torch.bmm(normed, normed.transpose(1, 2))             # [n_pos, n_layers, n_layers]
+
+    # ── Cluster boundaries (contiguous-block approach) ────────
+    chunks_per_pos = {}
     for p in range(n_pos):
         pos_lbl = -(n_pos - p)
-        for l in range(n_layers):
-            if l < config.layer_min or l > config.layer_max:
-                continue
-            av = float(auroc_val[p, l])
-            at = float(auroc_train[p, l])
-            k  = float(kl[p, l])
-            if av < config.auroc_min or at < config.auroc_train_min or k > config.kl_max:
-                continue
-            overfit_pen = max(0.0, at - av)
-            score = av - 0.5 * k - 0.25 * overfit_pen
-            valid.append((score, av, at, k, pos_lbl, l))
+        bds = [0]
+        for l in range(n_layers - 1):
+            if float(consec_sim[p, l]) < thr:
+                bds.append(l + 1)
+        bds.append(n_layers)
+        chunks_per_pos[pos_lbl] = [(bds[i], bds[i + 1] - 1) for i in range(len(bds) - 1)]
 
-    valid.sort(reverse=True)
+    # ── Best layer per (pos, cluster) ─────────────────────────
+    all_reps = []   # (score, av, at, k, pos_lbl, layer, chunk_id)
+    for p in range(n_pos):
+        pos_lbl = -(n_pos - p)
+        for chunk_id, (l_start, l_end) in enumerate(chunks_per_pos[pos_lbl]):
+            best = None
+            for l in range(l_start, l_end + 1):
+                if l < config.layer_min or l > config.layer_max:
+                    continue
+                av = float(auroc_val[p, l])
+                at = float(auroc_train[p, l])
+                k  = float(kl[p, l])
+                if av < config.auroc_min or at < config.auroc_train_min or k > config.kl_max:
+                    continue
+                overfit = max(0.0, at - av)
+                score   = av - 0.5 * k - 0.25 * overfit
+                if best is None or score > best[0]:
+                    best = (score, av, at, k, pos_lbl, l, chunk_id)
+            if best is not None:
+                all_reps.append(best)
 
-    def _far_enough(pl, l, chosen):
-        return not any(c_pl == pl and abs(l - c_l) <= config.explore_min_gap
-                       for _, _, _, _, c_pl, c_l in chosen)
+    all_reps.sort(key=lambda x: x[0], reverse=True)
+    top = all_reps[: config.top_n]
 
-    if config.explore:
-        selected = []
-        seen_pos = set()
-        for item in valid:
-            pl = item[4]
-            if pl not in seen_pos and _far_enough(pl, item[5], selected):
-                selected.append(item)
-                seen_pos.add(pl)
-                if len(selected) >= config.top_n:
-                    break
-        for item in valid:
-            if len(selected) >= config.top_n:
-                break
-            if item not in selected and _far_enough(item[4], item[5], selected):
-                selected.append(item)
-        top = selected
-        mode_label = f"explore top {config.top_n} (gap={config.explore_min_gap})"
-    else:
-        top = valid[: config.top_n]
-        mode_label = f"greedy top {config.top_n}"
+    # ── Print table ────────────────────────────────────────────
+    n_chunks = sum(len(v) for v in chunks_per_pos.values())
+    print(f"\nAuto-selected {len(top)} candidate(s) from {n_chunks} clusters "
+          f"(sim_threshold={thr}, auroc>={config.auroc_min}, kl<={config.kl_max}, "
+          f"layers {config.layer_min}–{config.layer_max}):")
+    print(f"  {'pos':<6} {'layer':<8} {'chunk':<7} {'auroc_val':<10} {'auroc_tr':<10} {'kl':<8} score")
+    for score, av, at, k, pos_lbl, l, chunk_id in top:
+        print(f"  {pos_lbl:<6} {l:<8} {chunk_id:<7} {av:<10.3f} {at:<10.3f} {k:<8.4f} {score:.4f}")
 
-    print(f"\nAuto-selected {len(top)} candidate(s) [{mode_label}] using [{method}] AUROC "
-          f"(auroc>={config.auroc_min}, kl<={config.kl_max}, "
-          f"layer {config.layer_min}–{config.layer_max}):")
-    print(f"  {'pos':<6} {'layer':<8} {'auroc_val':<10} {'auroc_tr':<10} {'kl':<8} score")
-    for score, av, at, k, pos_lbl, l in top:
-        print(f"  {pos_lbl:<6} {l:<8} {av:<10.3f} {at:<10.3f} {k:<8.4f} {score:.4f}")
+    # ── Save cluster metadata ──────────────────────────────────
+    cluster_path = os.path.join(e1_dir, "layer_clusters.json")
+    with open(cluster_path, "w") as f:
+        json.dump({
+            "threshold": thr,
+            "consecutive_sim": {
+                str(-(n_pos - p)): [float(consec_sim[p, l]) for l in range(n_layers - 1)]
+                for p in range(n_pos)
+            },
+            "pairwise_sim": {
+                str(-(n_pos - p)): pairwise_sim[p].tolist()
+                for p in range(n_pos)
+            },
+            "chunks": {
+                str(pos_lbl): [[s, e] for s, e in chunks]
+                for pos_lbl, chunks in chunks_per_pos.items()
+            },
+            "selected": [
+                {"pos": pos_lbl, "layer": l, "chunk": chunk_id}
+                for _, _, _, _, pos_lbl, l, chunk_id in top
+            ],
+        }, f, indent=2)
+    print(f"  Cluster info → {cluster_path}")
 
-    return {(pos_lbl, l) for _, _, _, _, pos_lbl, l in top}
+    return {(pos_lbl, l) for _, _, _, _, pos_lbl, l, _ in top}
 
 
 # ──────────────────────────────────────────────────────────────
@@ -267,7 +309,7 @@ def run_one(config, model_base=None):
 
     # 5. Candidate selection
     print("\n[Candidate selection]")
-    candidates = _select_candidates(config, e1_dir, n_layers)
+    candidates = _select_candidates(config, e1_dir, n_layers, active_dirs)
 
     # 6. Bypass
     print(f"\n[Stage 3/4] Bypass ({len(candidates)} candidates) [mean]...")
@@ -290,6 +332,7 @@ def run_one(config, model_base=None):
     print("\n[Aggregate] Generating figures and candidates.csv...")
     aggregate(
         artifact_dir=e1_dir,
+        mean_diffs=active_dirs,
         auroc_min=config.auroc_min, kl_max=config.kl_max,
         layer_min=config.layer_min, layer_max=config.layer_max,
     )
