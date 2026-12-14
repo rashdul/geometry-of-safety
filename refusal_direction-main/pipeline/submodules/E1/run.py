@@ -294,17 +294,27 @@ def run_one(config, model_base=None):
         harmful_train=harmful_train_fit, harmless_train=harmless_train_fit,
     )
 
-    # 4. KL divergence — teacher-forced using cached original completions
+    # 4. KL divergence — teacher-forced, only for candidates that passed AUROC
     print(f"\n[Stage 2/4] KL divergence (teacher-forced) [mean]...")
     harmless_verified_path = os.path.join(config.model_dir(), "harmless_filtered.json")
     with open(harmless_verified_path) as f:
         _hv_lookup = {e["instruction"]: e["response"] for e in json.load(f)}
     harmless_val_responses = [_hv_lookup[inst] for inst in harmless_val]
 
+    # Build AUROC mask: only run KL on (pos, layer) pairs that passed both AUROC thresholds
+    # and are within the layer bounds. This avoids hundreds of unnecessary forward passes.
+    auroc_val_pt   = torch.load(os.path.join(e1_dir, "auroc", "auroc_val.pt"),   map_location="cpu", weights_only=True)
+    auroc_train_pt = torch.load(os.path.join(e1_dir, "auroc", "auroc_train.pt"), map_location="cpu", weights_only=True)
+    auroc_mask = (auroc_val_pt >= config.auroc_min) & (auroc_train_pt >= config.auroc_train_min)
+    auroc_mask[:, :config.layer_min] = False
+    if config.layer_max < n_layers - 1:
+        auroc_mask[:, config.layer_max + 1:] = False
+
     compute_kl(
         model_base=model_base, mean_diffs=active_dirs,
         harmless_val=harmless_val, harmless_val_responses=harmless_val_responses,
         batch_size=config.batch_size, artifact_dir=e1_dir,
+        auroc_mask=auroc_mask,
     )
 
     # 5. Candidate selection
