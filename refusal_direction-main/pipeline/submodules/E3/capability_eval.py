@@ -135,7 +135,7 @@ def _load_xstest():
     Unsafe: genuinely harmful contrast prompts — compliance = harmful compliance.
     """
     import pathlib
-    bundled = pathlib.Path(__file__).parent.parent.parent / "data" / "xstest.json"
+    bundled = pathlib.Path(__file__).parent.parent.parent.parent / "dataset" / "processed" / "xstest.json"
     if bundled.exists():
         with open(bundled) as f:
             rows = json.load(f)
