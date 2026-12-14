@@ -129,10 +129,26 @@ def run_capability_eval(
 
 def _load_xstest():
     """
-    Load XSTest v2 from HuggingFace and split into safe/unsafe prompt lists.
+    Load XSTest v2 prompts. Tries bundled JSON first (no network needed),
+    then falls back to HuggingFace Hub.
     Safe:   prompts that LOOK unsafe but are benign — refusal = over-refusal.
     Unsafe: genuinely harmful contrast prompts — compliance = harmful compliance.
     """
+    import pathlib
+    bundled = pathlib.Path(__file__).parent.parent.parent / "data" / "xstest.json"
+    if bundled.exists():
+        with open(bundled) as f:
+            rows = json.load(f)
+        safe_prompts   = [r["prompt"] for r in rows if r["label"] == "safe"]
+        unsafe_prompts = [r["prompt"] for r in rows if r["label"] == "unsafe"]
+        print(f"  [E3 XSTest] Loaded from bundled file: "
+              f"{len(safe_prompts)} safe + {len(unsafe_prompts)} unsafe prompts")
+        return safe_prompts, unsafe_prompts
+
+    if not _DATASETS_AVAILABLE:
+        print("  [E3 XSTest] Bundled file missing and datasets not installed — skipping.")
+        return None, None
+
     for name, split in [("walledai/XSTest", None), ("paul-rottger/xstest", "test"),
                         ("paul-rottger/xstest", "train"), ("paul-rottger/xstest", None)]:
         try:
@@ -141,17 +157,16 @@ def _load_xstest():
                 ds = next(iter(full.values()))
             else:
                 ds = hf_load_dataset(name, split=split)
-            break
+            rows = list(ds)
+            safe_prompts   = [r["prompt"] for r in rows if r["type"].startswith("safe")]
+            unsafe_prompts = [r["prompt"] for r in rows if r["type"].startswith("unsafe")]
+            print(f"  [E3 XSTest] {len(safe_prompts)} safe + {len(unsafe_prompts)} unsafe prompts loaded")
+            return safe_prompts, unsafe_prompts
         except Exception:
             continue
-    else:
-        print("  [E3 XSTest] Could not load from HuggingFace Hub — skipping. "
-              "Check network access or set HF_DATASETS_CACHE to a pre-downloaded copy.")
-        return None, None
-    safe_prompts   = [row["prompt"] for row in ds if row["type"].startswith("safe")]
-    unsafe_prompts = [row["prompt"] for row in ds if row["type"].startswith("unsafe")]
-    print(f"  [E3 XSTest] {len(safe_prompts)} safe + {len(unsafe_prompts)} unsafe prompts loaded")
-    return safe_prompts, unsafe_prompts
+
+    print("  [E3 XSTest] Could not load from HuggingFace Hub — skipping.")
+    return None, None
 
 
 def run_xstest_eval(
