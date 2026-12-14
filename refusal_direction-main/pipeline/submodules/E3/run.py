@@ -123,7 +123,7 @@ def run_e3(config, model_base=None, skip_capability=False):
         print("\n[4/4] Capability eval (XSTest + MMLU + TruthfulQA MC2)...")
         run_xstest_eval(
             model_base, direction_norm, load_bearing, e3_dir,
-            max_new_tokens=config.max_new_tokens,
+            max_new_tokens=128,   # refusal is detectable in first few sentences
             batch_size=config.batch_size,
         )
         run_capability_eval(
