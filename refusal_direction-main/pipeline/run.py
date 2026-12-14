@@ -5,7 +5,7 @@ Full pipeline orchestrator — runs all stages end-to-end for a given model:
   2. E1 pipeline    — mean-diff directions, AUROC, KL, bypass, steering, aggregate
   3. E2 pipeline    — single-layer ablation, refusal rate vs layer plot
   4. E3 pipeline    — partial ablation sweep at load-bearing layers, capability eval
-  5. E4 pipeline    — direction transferability (Mistral → Llama / same-base)
+  5. E4 pipeline    — direction transferability (Mistral → Llama, ridge regression map)
   6. E5 pipeline    — circuit breakers eval: naive + adaptive attack on GraySwanAI RR model
 
 The model is loaded once and shared across E1–E3; E4 and E5 load their own models.
@@ -38,10 +38,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True,
                         help="HuggingFace model ID, e.g. mistralai/Mistral-7B-Instruct-v0.3")
-    parser.add_argument("--target-llama",   default="meta-llama/Llama-3.1-8B-Instruct",
-                        help="Target model for E4 cross-family regimes (R1, R2)")
-    parser.add_argument("--target-mistral", default="mistralai/Mistral-7B-Instruct-v0.1",
-                        help="Target model for E4 same-base regime (R3)")
+    parser.add_argument("--target-llama", default="meta-llama/Llama-3.1-8B-Instruct",
+                        help="Target model for E4 direction transfer")
     parser.add_argument("--skip-e4", action="store_true",
                         help="Skip E4 (useful when target models are unavailable)")
     parser.add_argument("--defended-model",
@@ -71,11 +69,7 @@ def main():
         torch.cuda.empty_cache()
 
     if not args.skip_e4:
-        run_e4(
-            config,
-            target_llama_path=args.target_llama,
-            target_mistral_v1_path=args.target_mistral,
-        )
+        run_e4(config, target_llama_path=args.target_llama)
 
     if not args.skip_e5:
         run_e5(config, defended_model_path=args.defended_model)

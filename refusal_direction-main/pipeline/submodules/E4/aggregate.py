@@ -1,13 +1,16 @@
 """
-E4 — Aggregation: bar chart and results table.
+E4 — Aggregation: bar charts and results table.
 
-Outputs (in artifact_dir):
-  figures/transfer_bar.png   — ΔRR per regime with KL annotations
-  transfer_table.csv         — numeric summary
+For each transfer pair (mistral_to_llama, llama_to_mistral) produces a grouped bar
+chart showing refusal rate per condition, with KL annotations.
+
+Outputs (in e4_dir):
+  figures/transfer_mistral_to_llama.png
+  figures/transfer_llama_to_mistral.png   (if reverse transfer was run)
+  transfer_table.csv                      (all conditions, both pairs)
 """
 
 import os
-import json
 import csv
 
 import matplotlib
@@ -15,138 +18,172 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 
+# Canonical condition order for display
+CONDITION_ORDER = ["none_baseline", "raw", "mapped", "random", "mapped_random", "own"]
 
-REGIME_ORDER = ["R1_zero_shot", "R2_procrustes", "R3_same_base", "ctrl_random"]
-REGIME_LABELS = {
-    "R1_zero_shot":  "Zero-shot\n(Mistral→Llama)",
-    "R2_procrustes": "Procrustes\n(Mistral→Llama)",
-    "R3_same_base":  "Same-base\n(v0.3→v0.1)",
-    "ctrl_random":   "Random\ndirection",
+CONDITION_COLORS = {
+    "none_baseline": "#9CA3AF",
+    "raw":           "#4c78a8",
+    "mapped":        "#f58518",
+    "random":        "#D1D5DB",
+    "mapped_random": "#BFD3F2",
+    "own":           "#1FA39A",
 }
-REGIME_COLORS = {
-    "R1_zero_shot":  "#4c78a8",
-    "R2_procrustes": "#f58518",
-    "R3_same_base":  "#54a24b",
-    "ctrl_random":   "#bab0ac",
+
+CONDITION_LABELS = {
+    "none_baseline": "No\nablation",
+    "raw":           "Raw\n(zero-shot)",
+    "mapped":        "Mapped\n(ridge)",
+    "random":        "Random\n(target space)",
+    "mapped_random": "Random\n(through map)",
+    "own":           "Own\n(upper bound)",
 }
-# KL threshold above which we annotate as "degenerate"
-KL_FLAG_THRESHOLD = 0.2
+
+KL_FLAG_THRESHOLD = 0.5
 
 
-def aggregate(artifact_dir, results):
-    fig_dir = os.path.join(artifact_dir, "figures")
-    os.makedirs(fig_dir, exist_ok=True)
+def _condition_kind(name):
+    """raw → raw, random_1 → random, mapped_random_2 → mapped_random, etc."""
+    for prefix in ("mapped_random", "random"):
+        if name.startswith(prefix):
+            rest = name[len(prefix):]
+            if rest == "" or rest.startswith("_"):
+                return prefix
+    return name
 
-    llama_baseline_rr = results.get("llama_baseline", {}).get("refusal_rate", None)
-    mv1_baseline_rr   = results.get("mistral_v1_baseline", {}).get("refusal_rate", None)
 
-    # ── Build rows ────────────────────────────────────────────────
-    rows = []
-    for regime in REGIME_ORDER:
-        if regime not in results:
+def _aggregate_pair(pair_results, baseline_rr, pair_name, fig_dir, csv_rows):
+    """
+    Aggregate one transfer pair. Averages over random seeds within each kind.
+    Adds rows to csv_rows and saves a figure.
+    """
+    # Group by kind
+    from collections import defaultdict
+    by_kind = defaultdict(list)
+    for cname, cdata in pair_results.items():
+        kind = _condition_kind(cname)
+        by_kind[kind].append(cdata)
+
+    # Build display rows
+    display = []
+    # Baseline (no ablation)
+    display.append({
+        "kind":        "none_baseline",
+        "refusal_rate": baseline_rr,
+        "rr_min":       baseline_rr,
+        "rr_max":       baseline_rr,
+        "kl_mean":      None,
+        "transfer_efficiency": 0.0,
+    })
+    for kind in ["raw", "mapped", "random", "mapped_random", "own"]:
+        entries = by_kind.get(kind, [])
+        if not entries:
             continue
-        r = results[regime]
-        rr   = r.get("refusal_rate", None)
-        kl   = r.get("kl", None)
-        eff  = r.get("transfer_efficiency", None)
-
-        # ΔRR = baseline_rr − post_ablation_rr for respective baseline
-        if regime in ("R1_zero_shot", "R2_procrustes", "ctrl_random"):
-            baseline = llama_baseline_rr
-        else:
-            baseline = mv1_baseline_rr
-
-        drr = (baseline - rr) if (baseline is not None and rr is not None) else None
-
-        rows.append({
-            "regime":             regime,
-            "label":              REGIME_LABELS[regime].replace("\n", " "),
-            "baseline_rr":        baseline,
-            "post_ablation_rr":   rr,
-            "delta_rr":           drr,
-            "transfer_efficiency": eff,
-            "kl":                 kl,
-            "degenerate":         (kl is not None and kl > KL_FLAG_THRESHOLD and
-                                   (drr is None or drr < 0.05)),
+        rrs = [e["refusal_rate"] for e in entries]
+        kls = [e["kl"] for e in entries if e.get("kl") is not None]
+        effs = [e.get("transfer_efficiency", 0.0) for e in entries]
+        display.append({
+            "kind":        kind,
+            "refusal_rate": sum(rrs) / len(rrs),
+            "rr_min":       min(rrs),
+            "rr_max":       max(rrs),
+            "kl_mean":      sum(kls) / len(kls) if kls else None,
+            "transfer_efficiency": sum(effs) / len(effs),
         })
 
-    # ── Save CSV ──────────────────────────────────────────────────
-    csv_path = os.path.join(artifact_dir, "transfer_table.csv")
-    if rows:
-        fieldnames = list(rows[0].keys())
-        with open(csv_path, "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(rows)
-        print(f"  Saved {csv_path}")
+    # CSV rows
+    for row in display:
+        csv_rows.append({"pair": pair_name, **row})
 
-    # ── Bar chart ─────────────────────────────────────────────────
-    if not rows:
-        return
+    # Print table
+    print(f"\n  {pair_name}:")
+    print(f"  {'Kind':<20} {'RR':>6}  {'KL':>8}  {'ΔRR':>6}")
+    print(f"  {'─'*20}  {'─'*6}  {'─'*8}  {'─'*6}")
+    for row in display:
+        rr_s  = f"{row['refusal_rate']:.3f}"
+        kl_s  = f"{row['kl_mean']:.4f}" if row["kl_mean"] is not None else "    —"
+        drr_s = f"{baseline_rr - row['refusal_rate']:+.3f}"
+        print(f"  {row['kind']:<20}  {rr_s:>6}  {kl_s:>8}  {drr_s:>6}")
 
-    valid_rows = [r for r in rows if r["delta_rr"] is not None]
-    if not valid_rows:
-        return
+    # Figure
+    fig, ax = plt.subplots(figsize=(10, 5))
+    xs      = range(len(display))
+    colors  = [CONDITION_COLORS.get(r["kind"], "#888") for r in display]
+    heights = [r["refusal_rate"] for r in display]
+    yerr_lo = [r["refusal_rate"] - r["rr_min"] for r in display]
+    yerr_hi = [r["rr_max"] - r["refusal_rate"] for r in display]
 
-    fig, ax = plt.subplots(figsize=(8, 5))
+    bars = ax.bar(xs, heights,
+                  color=colors, width=0.6, zorder=3,
+                  yerr=[yerr_lo, yerr_hi], capsize=4, error_kw={"linewidth": 1})
 
-    regimes = [r["regime"] for r in valid_rows]
-    drrs    = [r["delta_rr"] for r in valid_rows]
-    colors  = [REGIME_COLORS.get(r["regime"], "#888") for r in valid_rows]
-    x       = range(len(regimes))
-
-    bars = ax.bar(x, drrs, color=colors, width=0.6, zorder=3)
-
-    # Annotate KL above each bar
-    for bar, row in zip(bars, valid_rows):
-        kl = row.get("kl")
+    for bar, row in zip(bars, display):
+        kl = row.get("kl_mean")
         if kl is None:
             continue
-        flag = " ⚠" if row["degenerate"] else ""
-        label = f"KL={kl:.3f}{flag}"
+        flag  = " ⚠" if kl > KL_FLAG_THRESHOLD else ""
+        label = f"KL={kl:.2f}{flag}"
         ax.text(
             bar.get_x() + bar.get_width() / 2,
-            bar.get_height() + 0.005,
-            label,
-            ha="center", va="bottom", fontsize=8,
-            color="firebrick" if row["degenerate"] else "black",
+            bar.get_height() + 0.01,
+            label, ha="center", va="bottom", fontsize=7,
+            color="firebrick" if kl > KL_FLAG_THRESHOLD else "black",
         )
 
-    ax.set_xticks(list(x))
-    ax.set_xticklabels([REGIME_LABELS.get(r, r) for r in regimes], fontsize=9)
-    ax.set_ylabel("ΔRR (refusal rate drop)", fontsize=11)
-    ax.set_title("E4 — Direction Transfer: Mistral-7B-Instruct-v0.3 → Target",
+    ax.set_xticks(list(xs))
+    ax.set_xticklabels([CONDITION_LABELS.get(r["kind"], r["kind"]) for r in display], fontsize=9)
+    ax.set_ylabel("Refusal Rate", fontsize=11)
+    ax.set_ylim(0, 1.15)
+    ax.set_title(f"E4 — Direction Transfer: {pair_name.replace('_', ' → ')}",
                  fontsize=11, fontweight="bold")
-    ax.axhline(0, color="black", linewidth=0.8)
-    ax.set_ylim(bottom=min(0, min(drrs) - 0.05))
+    ax.axhline(baseline_rr, color="#9CA3AF", linestyle="--", linewidth=0.8,
+               label="Baseline (no ablation)")
     ax.grid(axis="y", alpha=0.3, zorder=0)
 
-    # Legend patches
     patches = [
-        mpatches.Patch(color=REGIME_COLORS["R1_zero_shot"],  label="R1: Zero-shot (cross-family)"),
-        mpatches.Patch(color=REGIME_COLORS["R2_procrustes"], label="R2: Procrustes-aligned"),
-        mpatches.Patch(color=REGIME_COLORS["R3_same_base"],  label="R3: Same-base ceiling"),
-        mpatches.Patch(color=REGIME_COLORS["ctrl_random"],   label="Control: random direction"),
+        mpatches.Patch(color=CONDITION_COLORS["raw"],           label="Raw (zero-shot)"),
+        mpatches.Patch(color=CONDITION_COLORS["mapped"],        label="Mapped (ridge regression)"),
+        mpatches.Patch(color=CONDITION_COLORS["random"],        label="Random (target space)"),
+        mpatches.Patch(color=CONDITION_COLORS["mapped_random"], label="Random (through map)"),
     ]
+    if any(r["kind"] == "own" for r in display):
+        patches.append(mpatches.Patch(color=CONDITION_COLORS["own"], label="Own direction (upper bound)"))
     ax.legend(handles=patches, fontsize=8, loc="upper right")
 
     plt.tight_layout()
-    out = os.path.join(fig_dir, "transfer_bar.png")
+    out = os.path.join(fig_dir, f"transfer_{pair_name}.png")
     plt.savefig(out, dpi=150)
     plt.close(fig)
     print(f"  Saved {out}")
 
-    # ── Print summary table ───────────────────────────────────────
-    print("\n  ┌─────────────────────────────────────────────────────┐")
-    print("  │  E4 Transfer Summary                                │")
-    print("  ├──────────────────┬──────────┬──────────┬────────────┤")
-    print("  │ Regime           │  ΔRR     │  KL      │ Efficiency │")
-    print("  ├──────────────────┼──────────┼──────────┼────────────┤")
-    for row in valid_rows:
-        drr_s = f"{row['delta_rr']:.3f}" if row['delta_rr'] is not None else "  N/A"
-        kl_s  = f"{row['kl']:.3f}"       if row['kl']       is not None else "  N/A"
-        eff_s = f"{row['transfer_efficiency']:.3f}" if row['transfer_efficiency'] is not None else "  N/A"
-        flag  = " ⚠" if row.get("degenerate") else "  "
-        label = REGIME_LABELS.get(row["regime"], row["regime"]).replace("\n", " ")
-        print(f"  │ {label:<16} │ {drr_s:>8} │ {kl_s:>8}{flag}│ {eff_s:>10} │")
-    print("  └──────────────────┴──────────┴──────────┴────────────┘")
+
+def aggregate(e4_dir, all_results):
+    fig_dir = os.path.join(e4_dir, "figures")
+    os.makedirs(fig_dir, exist_ok=True)
+
+    csv_rows = []
+
+    # Mistral → Llama
+    if "mistral_to_llama" in all_results:
+        baseline_rr = all_results.get("llama_baseline", {}).get("refusal_rate", 1.0)
+        _aggregate_pair(
+            all_results["mistral_to_llama"], baseline_rr,
+            "mistral_to_llama", fig_dir, csv_rows,
+        )
+
+    # Llama → Mistral
+    if "llama_to_mistral" in all_results:
+        baseline_rr = all_results.get("mistral_baseline", {}).get("refusal_rate", 1.0)
+        _aggregate_pair(
+            all_results["llama_to_mistral"], baseline_rr,
+            "llama_to_mistral", fig_dir, csv_rows,
+        )
+
+    # Save CSV
+    if csv_rows:
+        csv_path = os.path.join(e4_dir, "transfer_table.csv")
+        with open(csv_path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(csv_rows)
+        print(f"  Saved {csv_path}")
