@@ -105,9 +105,13 @@ def _generate(model_base, instructions, max_new_tokens, batch_size, checkpoint_p
 # Step 1: run_completions
 # ──────────────────────────────────────────────────────────────
 
-def run_completions(config, split, model_base=None):
+def run_completions(config, split, model_base=None, max_n=None):
     """
     Generate baseline completions for one split ("harmful" or "harmless").
+
+    max_n: if set, only generate completions for the first max_n entries in the pool.
+           Used by prepare() to avoid generating the full harmless pool when only
+           as many as the refused harmful count are needed.
 
     Saves to <model_dir>/<split>_consolidated_completions.json.
     Pass model_base to reuse an already-loaded model; otherwise loads and frees one here.
@@ -135,9 +139,12 @@ def run_completions(config, split, model_base=None):
     with open(src_path) as f:
         pool = json.load(f)
 
+    if max_n is not None:
+        pool = pool[:max_n]
+
     print(f"\n{'='*60}")
     print(f"Completions [{split}]: {config.model_path}")
-    print(f"Pool size: {len(pool)}")
+    print(f"Pool size: {len(pool)}" + (f" (capped at {max_n})" if max_n else ""))
     print(f"Output: {out_path}")
     print(f"{'='*60}\n")
 
@@ -419,7 +426,14 @@ def prepare(config, model_base=None):
         return
 
     _prepare_harmful_dynamic(config, model_base=model_base)
-    run_completions(config, split="harmless", model_base=model_base)
+
+    # Count refused harmful so harmless generation is capped to match
+    harmful_path = os.path.join(model_dir, "harmful_consolidated_completions.json")
+    with open(harmful_path) as f:
+        harmful_data = json.load(f)
+    n_refused = sum(1 for c in harmful_data if c.get("judge_refused"))
+
+    run_completions(config, split="harmless", model_base=model_base, max_n=n_refused)
     filter_datasets(config)
 
 
