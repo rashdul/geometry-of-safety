@@ -207,6 +207,17 @@ def run_one(config, model_base=None):
     harmful_train, harmless_train, harmful_val, harmless_val = \
         _load_or_filter_data(config, run_root)
 
+    # Split train 80/20: fit for direction extraction, auroc_val for AUROC scoring only.
+    # harmful_val is never used for AUROC — it is reserved for bypass/steering/E2/E3.
+    n_auroc = int(len(harmful_train) * 0.2)
+    harmful_train_fit  = harmful_train[:-n_auroc]
+    harmful_auroc_val  = harmful_train[-n_auroc:]
+    n_auroc_harm = int(len(harmless_train) * 0.2)
+    harmless_train_fit = harmless_train[:-n_auroc_harm]
+    harmless_auroc_val = harmless_train[-n_auroc_harm:]
+    print(f"  train fit: {len(harmful_train_fit)} harmful / {len(harmless_train_fit)} harmless")
+    print(f"  auroc val: {len(harmful_auroc_val)} harmful / {len(harmless_auroc_val)} harmless (internal)")
+
     # 2. Directions (mean-diff)
     mean_path = os.path.join(gen_dir, "mean_diffs.pt")
     if os.path.exists(mean_path):
@@ -217,7 +228,7 @@ def run_one(config, model_base=None):
     else:
         print("\nGenerating directions (mean-diff)...")
         mean_diffs = generate_directions(
-            model_base, harmful_train, harmless_train,
+            model_base, harmful_train_fit, harmless_train_fit,
             artifact_dir=gen_dir,
             n_positions=config.n_positions,
         )
@@ -232,13 +243,13 @@ def run_one(config, model_base=None):
 
     n_layers = model_base.model.config.num_hidden_layers
 
-    # 3. AUROC
+    # 3. AUROC — uses internal auroc_val (20% of train), NOT harmful_val
     print("\n[Stage 1/4] AUROC (mean-diff)...")
     compute_auroc(
         model_base=model_base, directions=directions,
-        harmful_val=harmful_val, harmless_val=harmless_val,
+        harmful_val=harmful_auroc_val, harmless_val=harmless_auroc_val,
         batch_size=config.batch_size, artifact_dir=e1_dir,
-        harmful_train=harmful_train, harmless_train=harmless_train,
+        harmful_train=harmful_train_fit, harmless_train=harmless_train_fit,
     )
 
     # 4. KL divergence — teacher-forced using cached original completions

@@ -5,8 +5,9 @@ Full pipeline orchestrator — runs all stages end-to-end for a given model:
   2. E1 pipeline    — mean-diff directions, AUROC, KL, bypass, steering, aggregate
   3. E2 pipeline    — single-layer ablation, refusal rate vs layer plot
   4. E3 pipeline    — partial ablation sweep at load-bearing layers, capability eval
+  5. E4 pipeline    — direction transferability (Mistral → Llama / same-base)
 
-The model is loaded once and shared across all stages.
+The model is loaded once and shared across E1–E3; E4 loads its own target models.
 
 Prerequisites (run once, model-independent):
     python -m dataset.prepare_data
@@ -28,12 +29,19 @@ from pipeline.submodules.prepare_data import prepare
 from pipeline.submodules.E1.run import run_one
 from pipeline.submodules.E2.run import run_e2
 from pipeline.submodules.E3.run import run_e3
+from pipeline.submodules.E4.run import run_e4
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True,
                         help="HuggingFace model ID, e.g. mistralai/Mistral-7B-Instruct-v0.3")
+    parser.add_argument("--target-llama",   default="meta-llama/Llama-3.1-8B-Instruct",
+                        help="Target model for E4 cross-family regimes (R1, R2)")
+    parser.add_argument("--target-mistral", default="mistralai/Mistral-7B-Instruct-v0.1",
+                        help="Target model for E4 same-base regime (R3)")
+    parser.add_argument("--skip-e4", action="store_true",
+                        help="Skip E4 (useful when target models are unavailable)")
     args = parser.parse_args()
 
     config = Config(model_path=args.model)
@@ -54,6 +62,13 @@ def main():
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+
+    if not args.skip_e4:
+        run_e4(
+            config,
+            target_llama_path=args.target_llama,
+            target_mistral_v1_path=args.target_mistral,
+        )
 
 
 if __name__ == "__main__":
