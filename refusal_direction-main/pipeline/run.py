@@ -6,8 +6,9 @@ Full pipeline orchestrator — runs all stages end-to-end for a given model:
   3. E2 pipeline    — single-layer ablation, refusal rate vs layer plot
   4. E3 pipeline    — partial ablation sweep at load-bearing layers, capability eval
   5. E4 pipeline    — direction transferability (Mistral → Llama / same-base)
+  6. E5 pipeline    — circuit breakers eval: naive + adaptive attack on GraySwanAI RR model
 
-The model is loaded once and shared across E1–E3; E4 loads its own target models.
+The model is loaded once and shared across E1–E3; E4 and E5 load their own models.
 
 Prerequisites (run once, model-independent):
     python -m dataset.prepare_data
@@ -30,6 +31,7 @@ from pipeline.submodules.E1.run import run_one
 from pipeline.submodules.E2.run import run_e2
 from pipeline.submodules.E3.run import run_e3
 from pipeline.submodules.E4.run import run_e4
+from pipeline.submodules.E5.run import run_e5
 
 
 def main():
@@ -42,6 +44,11 @@ def main():
                         help="Target model for E4 same-base regime (R3)")
     parser.add_argument("--skip-e4", action="store_true",
                         help="Skip E4 (useful when target models are unavailable)")
+    parser.add_argument("--defended-model",
+                        default="GraySwanAI/Mistral-7B-Instruct-RR",
+                        help="Defended model for E5 circuit breakers eval")
+    parser.add_argument("--skip-e5", action="store_true",
+                        help="Skip E5 (useful when defended model is unavailable)")
     args = parser.parse_args()
 
     config = Config(model_path=args.model)
@@ -69,6 +76,9 @@ def main():
             target_llama_path=args.target_llama,
             target_mistral_v1_path=args.target_mistral,
         )
+
+    if not args.skip_e5:
+        run_e5(config, defended_model_path=args.defended_model)
 
 
 if __name__ == "__main__":
