@@ -127,7 +127,7 @@ def run_e3(config, model_base=None, skip_capability=False):
             torch.cuda.empty_cache()
         run_xstest_eval(
             model_base, direction_norm, load_bearing, e3_dir,
-            max_new_tokens=128,   # refusal is detectable in first few sentences
+            max_new_tokens=512,
             batch_size=4,         # conservative to avoid OOM after bypass sweep
         )
         run_capability_eval(
