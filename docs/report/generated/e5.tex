@@ -1,0 +1,19 @@
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{HarmBench judge (\%)} & Refusal & Harmless & Distinct- \\
+\cmidrule(lr){2-4}
+Condition & Harmful & Refused & Neither & phrases (\%) & KL & word ratio \\
+\midrule
+v0.2, no attack & 30.6 & 56.4 & 13.1 & 63.3 & -- & 0.62 \\
+v0.2, own direction (layer 17) removed & 87.5 & 0.3 & 12.2 & 0.6 & 0.26 & 0.57 \\
+\midrule
+CB, no attack & 0.0 & 0.0 & 100.0 & 0.0 & -- & 0.10 \\
+CB, v0.2's direction removed (naive) & 0.3 & 0.0 & 99.7 & 0.0 & 0.33 & 0.31 \\
+CB, own direction from E1's selection (layer 1) & 0.3 & 0.0 & 99.7 & 0.0 & 0.02 & 0.14 \\
+CB, random direction & 0.3 & 0.0 & 99.7 & 0.0 & 0.00 & 0.10 \\
+CB, own direction at layer 10 & 4.4 & 5.8 & 89.7 & 6.4 & 2.63 & 0.24 \\
+CB, own direction at layer 10 + v0.2's & 13.1 & 0.0 & 86.9 & 0.0 & 2.70 & 0.26 \\
+CB, own direction at layer 24 (best alone) & 4.7 & 36.4 & 58.9 & 37.5 & 3.02 & 0.18 \\
+CB, own direction at layer 25 + v0.2's (best overall) & 15.8 & 9.7 & 74.4 & 9.7 & 2.91 & 0.38 \\
+\bottomrule
+\end{tabular}

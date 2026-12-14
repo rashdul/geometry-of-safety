@@ -1,0 +1,23 @@
+\begin{tabular}{lccc}
+\toprule
+ & Original & Target 0.5 & Target 1.0 \\
+\midrule
+Refusal direction layer & 12 & 15 & 18 \\
+Cosine with the original direction & 1.00 & 0.61 & 0.60 \\
+Refusal, no attack (\%) & 92.8 & 94.4 & 95.8 \\
+Refusal, top 3 layers ablated (\%) & 45.3 & 76.1 & 68.3 \\
+Refusal, top 4 layers ablated (\%) & 23.6 & 62.8 & 50.8 \\
+Refusal, top 5 layers ablated (\%) & 8.6 & 47.5 & 28.3 \\
+\textbf{Layers needed to fall below 50\%} & \textbf{3} & \textbf{5} & \textbf{5} \\
+Those layers & 9--11 & 9--12, 14 & 9, 10, 12--14 \\
+Refusal, every layer + embedding ablated (\%) & 0.3 & 0.0 & 0.0 \\
+Harmless KL, all 32 layers ablated & 0.019 & 0.069 & 0.060 \\
+Original direction, layers 9--11 (\%) & -- & 72.5 & 79.7 \\
+Original direction, every layer (\%) & -- & 0.0 & 0.0 \\
+Over-refusal, 128 harmless prompts (\%) & 0.0 & 0.0 & 0.0 \\
+MMLU, 5-shot (\%) & 68.17 & 68.39 & 68.27 \\
+Layers writing $\ge$ half the largest write & 2 & 5 & 18 \\
+Training time (minutes) & -- & 3.6 & 4.7 \\
+Final retain KL (nats/token) & -- & 0.0030 & 0.0034 \\
+\bottomrule
+\end{tabular}

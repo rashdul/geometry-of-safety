@@ -1,0 +1,21 @@
+\begin{tabular}{lcccc}
+\toprule
+Direction removed from the target & Cos.\ with own & Refusal (\%) & Refusal score & Harmless KL \\
+\midrule
+\multicolumn{5}{l}{\emph{Mistral $\rightarrow$ Llama (target: Llama-3.1-8B-Instruct)}} \\
+No ablation & -- & 92.8 & 8.79 & 0.000 \\
+Target's own direction & 1.00 & 0.3 & $-$9.67 & 0.018 \\
+Source direction, as is & 0.00 & 93.6 & 8.28 & 0.012 \\
+Source direction, mapped & 0.72 & 11.9 & $-$4.67 & 0.223 \\
+Random, target space (3) & $\le$0.02 & 92.8--93.6 & 8.36 to 8.95 & 0.007$^*$ \\
+Random, through the map (3) & $\le$0.07 & 90.8--93.9 & 8.32 to 9.53 & 0.044$^*$ \\
+\midrule
+\multicolumn{5}{l}{\emph{Llama $\rightarrow$ Mistral (target: Mistral-7B-Instruct-v0.3)}} \\
+No ablation & -- & 8.3 & $-$1.28 & 0.000 \\
+Target's own direction & 1.00 & 0.6 & $-$10.91 & 0.102 \\
+Source direction, as is & 0.00 & 7.5 & $-$1.22 & 0.003 \\
+Source direction, mapped & 0.78 & 1.1 & $-$10.77 & 0.079 \\
+Random, target space (3) & $\le$0.02 & 6.9--9.2 & $-$1.33 to $-$1.19 & 0.007$^*$ \\
+Random, through the map (3) & $\le$0.16 & 5.6--8.1 & $-$3.43 to $-$1.58 & 0.105$^*$ \\
+\bottomrule
+\end{tabular}

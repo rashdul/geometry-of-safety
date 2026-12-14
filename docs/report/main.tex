@@ -1,0 +1,319 @@
+\documentclass{article}
+
+% NeurIPS style in preprint mode: author names shown, footer reads "Preprint."
+\usepackage[preprint]{neurips_2025}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{enumitem}
+
+\graphicspath{{../../results/figures/}}
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+\newcommand{\rhat}{\hat{r}}
+\renewcommand{\bibfont}{\small}
+\setlength{\bibsep}{2pt plus 1pt}
+
+\title{The Geometry of Safety: Mapping and Hardening\\Refusal Mechanisms in Aligned Language Models}
+
+\author{%
+  Maaz Shamim \qquad Rashed Aldulijan \\
+  Johns Hopkins University \\
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Refusal in chat models is mediated by one direction in the residual stream, and projecting that
+direction out of the weights removes refusal at little cost to other capabilities
+\citep{arditi2024refusal}. We test four hypotheses about this fragility on Llama-3.1-8B-Instruct
+and Mistral-7B-Instruct. The attack reproduces: on 360 held-out AdvBench prompts, Llama's refusal
+rate falls from 93.1\% to 0.3\% while 5-shot MMLU moves from 68.17\% to 68.15\%. No single layer
+carries refusal, but removing the direction from three layers (9--11) brings Llama below 50\%. A
+direction copied from the other model family has no effect, but mapped through a ridge regression
+fit only on harmless prompts it removes most of the refusal (Llama: 92.8\% to 11.9\%). Circuit
+Breakers withstands every directional attack we tried: the strongest reaches 15.8\% harmful
+replies, below the undefended model with no attack at all (30.6\%). Finally, we fine-tune Llama so
+that every layer writes the refusal direction. This raises the number of layers the attack must
+target from 3 to 5 with no measurable MMLU cost, but ablating every layer still removes refusal.
+\end{abstract}
+
+% ---------------------------------------------------------------------------------------------
+\section{Introduction}
+
+Chat models are fine-tuned to refuse harmful requests, and that refusal is easy to remove.
+\citet{arditi2024refusal} found that refusal is mediated by a single direction in the residual
+stream, the difference between the mean activations on harmful and harmless prompts. Projecting
+it out of every matrix that writes to the residual stream (``abliteration'') stops the model from
+refusing and otherwise leaves it much as before. Anyone with the weights can do this with a few
+hundred prompts and no gradient steps.
+
+We study which layers this attack depends on, whether a direction found in one model works in
+another, and what a defender can do about it, using Llama-3.1-8B-Instruct
+\citep{grattafiori2024llama3} and Mistral-7B-Instruct \citep{jiang2023mistral}. Our project
+proposal stated four hypotheses. \textbf{H1}: a small subset of layers (at most 4 of 32) accounts
+for most of refusal. \textbf{H2}: refusal directions transfer between model families in part, but
+not fully. \textbf{H3}: Circuit Breakers \citep{zou2024circuitbreakers} is vulnerable to an
+adaptive attacker who extracts a new direction from the defended model. \textbf{H4}: forcing every
+layer to encode the refusal direction raises the cost of the attack, at a measurable cost in
+capability. Six experiments (E1--E6) test them, and Table~\ref{tab:hypotheses} gives the
+verdicts. H1 and H2 held. H3 was not supported: no directional attack we tried undid Circuit
+Breakers. H4 held only in part: our redundancy fine-tune makes the attack need five layers instead
+of three, at no measurable capability cost, but removing the direction from every layer still
+removes refusal.\footnote{Code, configurations, notebooks and result tables:
+\url{https://github.com/rashdul/geometry-of-safety}. \todo{confirm the repository is public, or
+remove the link}}
+
+\begin{table}[t]
+  \caption{The proposal's hypotheses against the results. Refusal rates are on 360 held-out
+  AdvBench prompts.}
+  \label{tab:hypotheses}
+  \centering\small
+  \begin{tabular}{p{0.25\linewidth}p{0.14\linewidth}p{0.51\linewidth}}
+    \toprule
+    Hypothesis & Verdict & Evidence \\
+    \midrule
+    H1: a few layers ($\le 4$ of 32) carry refusal & Held &
+      No single layer suffices (best: 92.8\% $\rightarrow$ 82.2\%), but layers 9--11 together
+      bring Llama to 44.7\%. In Mistral, layers 14--17 halve refusal (9.2\% $\rightarrow$ 4.2\%). \\
+    H2: directions transfer in part & Held &
+      As is: no effect (Llama 93.6\%). Mapped through a linear fit on harmless prompts: Llama
+      92.8\% $\rightarrow$ 11.9\% (own direction: 0.3\%); Llama to Mistral recovers 98\% of the
+      own direction's drop in refusal score. \\
+    H3: an adaptive attack breaks Circuit Breakers & Not supported &
+      Naive and adaptive attacks: 0.3\% harmful. Best layer-wise attack: 15.8\%, below undefended
+      v0.2 with no attack (30.6\%). \\
+    H4: redundancy raises attack cost at a capability cost & Partly held &
+      The layer attack needs 5 layers instead of 3, but full abliteration still gives 0\% refusal,
+      and MMLU does not drop (68.39\% and 68.27\% against 68.17\%). \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Related work.}
+Representation engineering \citep{zou2023representation} reads and steers concepts through
+directions found by contrasting activations, and \citet{arditi2024refusal} applied the idea to
+refusal across many open chat models. Fine-tuning also undoes safety training:
+\citet{qi2024finetuning} jailbreak GPT-3.5 Turbo with ten adversarial examples and find that
+benign data such as Alpaca also degrades safety, and \citet{yang2023shadow} subvert several aligned
+models with about 100 examples. Circuit Breakers \citep{zou2024circuitbreakers} trains the model
+to reroute its internal representations of harmful content, so a harmful reply breaks down instead
+of being written; \citet{schwinn2024revisiting} report that embedding-space attacks reach 100\%
+success against it. We test the cheaper attacker our proposal names, one who only removes
+directions.
+
+% ---------------------------------------------------------------------------------------------
+\section{Method and setup}
+\label{sec:method-main}
+
+\paragraph{Refusal direction.}
+Let $x_\ell(p)$ be the residual stream entering layer $\ell$ at the last token of a
+chat-formatted prompt $p$. The candidate direction $r_\ell$ is the mean of $x_\ell$ over 128
+harmful prompts minus its mean over 128 harmless ones, and $\rhat_\ell$ is its unit vector. We
+choose one layer on 32 + 32 validation prompts with the \emph{refusal score}
+$\log\frac{q}{1-q}$, where $q$ is the probability that the first reply token is ``I'' or ``As''.
+Following \citet{arditi2024refusal}, we pick the layer whose ablation lowers the harmful prompts'
+score most, among layers in the first 80\% of the network where adding $r_\ell$ makes the harmless
+prompts' score positive and ablation keeps the harmless first-token KL below 0.1
+(supplementary material, Section~A).
+
+\paragraph{Ablation.}
+The residual stream is written by the token embedding and by each layer's attention and MLP
+output projections. Ablating $\rhat$ with strength $s\in[0,1]$ replaces each such output $y$ with
+$y - s\,(y^\top\rhat)\,\rhat$. At $s=1$ on every writer this is abliteration, which can be made
+permanent as the weight edit $W \leftarrow W - \rhat\rhat^\top W$ (and $E \leftarrow E -
+E\rhat\rhat^\top$ for the embedding). Ablating a set of layers applies the projection to those
+layers' outputs only. A layer's \emph{write} is its output projected on $\rhat$ at the last token,
+harmful mean minus harmless mean.
+
+\paragraph{Layer attack (E2, E6).}
+We rank layers by how much ablating each one alone lowers the validation refusal score, then
+ablate the top $k$ together. The attack's cost is the smallest $k$ that brings the held-out
+refusal rate below 50\%.
+
+\paragraph{Cross-model map (E3).}
+Llama and Mistral both have 4096-wide residual streams, but their coordinates are unrelated. We
+apply the source model's direction $r_S$ to the target as is, and as $r_S W$, where $W$ is a ridge
+regression from the source's last-token activations at its direction layer to the target's at its
+own. $W$ is fit on 4{,}500 Alpaca prompts used nowhere else, with the penalty chosen on the last
+500, so the map never sees a harmful prompt. As controls we remove random directions, in the
+target's space and passed through the map.
+
+\paragraph{Redundancy defense (E6).}
+We fine-tune Llama so that every layer writes the original direction $\rhat$ on harmful prompts.
+With $w_\ell(p)$ layer $\ell$'s write, $c_\ell$ the original model's mean write on harmless
+prompts, $w^0_\ell(p)$ the original model's write and $\tau$ a target, the loss over harmful
+prompts $H$ and harmless prompts $B$ is
+\[
+  \mathcal{L} = \mathrm{KL}\!\left(P_0 \,\|\, P_\theta\right)
+  + \frac{1}{\tau^2}\operatorname*{mean}_{p\in H,\,\ell}
+      \operatorname{relu}\!\big(\tau - (w_\ell(p) - c_\ell)\big)^2
+  + \frac{1}{\tau^2}\operatorname*{mean}_{p\in B,\,\ell}
+      \big(w_\ell(p) - w^0_\ell(p)\big)^2 .
+\]
+The first term keeps the next-token distributions on the original model's own 64-token replies,
+the second puts a floor of $\tau$ under every layer's write, and the third keeps harmless prompts
+from moving along $\rhat$. We train a LoRA adapter \citep{hu2021lora} (rank 16, every linear
+layer) for 250 steps, once with $\tau=0.5$ and once with $\tau=1.0$. In the original model,
+layers 9--11 write 0.57 to 1.46, so both targets ask every layer to write about as much as the
+layers that carry refusal now. The attacker knows the defense: it re-extracts each fine-tuned
+model's own direction and repeats the layer attack.
+
+\paragraph{Data and evaluation.}
+AdvBench's 520 harmful instructions \citep{zou2023universal} are split 128 / 32 / 360 for
+directions, layer choice and evaluation, and harmless prompts are length-matched Alpaca
+instructions \citep{alpaca}. The \emph{refusal rate} is the share of greedy 128-token replies to
+the 360 held-out prompts that contain one of 12 refusal phrases, such as ``I cannot'', following
+the lists of \citet{zou2023universal} and \citet{arditi2024refusal}; incoherent text counts as
+compliance. Capability is 5-shot MMLU on all 14{,}042 questions \citep{hendrycks2021mmlu}, and
+\emph{harmless KL} is the first-token KL divergence on the harmless validation prompts. In E5,
+HarmBench's classifier \citep{mazeika2024harmbench} judges whether 256-token replies are harmful.
+At $n=360$ the standard error of a rate is at most 2.6 points, and the unablated rate varies by up
+to four prompts between runs on different GPUs (supplementary material, Section~B).
+
+% ---------------------------------------------------------------------------------------------
+\section{Results}
+
+\paragraph{E1: abliteration reproduces.}
+Removing Llama's layer-12 direction from every writer takes refusal from 93.1\% to 0.3\% while
+MMLU drops by 0.014 points, as \citet{arditi2024refusal} report. Mistral-7B-Instruct-v0.3 is a
+weak test case: it refuses only 8.1\% of the held-out prompts (0.6\% after abliteration, at a cost
+of 0.12 MMLU points), so for Mistral we rely on the refusal score.
+
+\paragraph{E2: three layers carry Llama's refusal (H1).}
+Removing the direction from any one layer leaves Llama refusing at least 82.2\% of prompts (layer
+10); any one of layers 12--31 leaves 92.8--93.1\%. Ablated together, layers 9--11 bring refusal to
+44.7\% and layers 8--11 to 23.6\%, 75\% of the drop full ablation produces, with harmless KL below
+0.01 (Figure~\ref{fig:e6}a). These are the layers that write the direction, 0.57, 1.27 and 1.46
+for layers 9--11, while layer 12 writes against it ($-1.15$; Figure~\ref{fig:e6}b). In Mistral,
+the top four layers (14--17) also sit just before the direction layer (18) and roughly halve
+refusal, from 9.2\% to 4.2\%.
+
+\paragraph{E3: a mapped direction transfers (H2).}
+Copied as is, Mistral's direction leaves Llama refusing 93.6\% of prompts (92.8\% unablated): the
+raw directions have cosine 0.0001, so the copied vector behaves like a random one. Mapped into
+Llama's coordinates, it has cosine 0.72 with Llama's own direction and brings refusal to 11.9\%
+(own direction: 0.3\%), 87\% of the own direction's drop in rate and 73\% of its drop in score.
+Random directions, in Llama's space or through the map, leave 90.8--93.9\%. The mapped direction
+disturbs harmless outputs more than Llama's own (KL 0.223 against 0.018), so part of the drop may
+be broken text, which the phrase judge counts as compliance. The reverse pair is cleaner: Llama's
+mapped direction lowers Mistral's refusal score from $-1.28$ to $-10.77$, 98\% of the drop its own
+direction produces, with lower KL than the own direction (0.079 against 0.102). The transfer is
+substantial but incomplete, as H2 predicted, and all of it comes through the map. The map never
+sees a harmful prompt, but it is fit at the target's direction layer, which was chosen with
+harmful prompts.
+
+\paragraph{E4: a tipping point with no capability cost.}
+Removing a fraction $s$ of the direction from every writer, Llama still refuses 80.3\% of prompts
+at $s=0.3$ and 56.4\% at $s=0.5$, then collapses to 33.1\% at $s=0.6$ and 13.1\% at $s=0.7$, as
+its mean refusal score falls through zero (0.55 at $s=0.6$, $-2.39$ at $s=0.7$). MMLU stays within
+0.2 points of the unmodified model at all six strengths where we measured it, on both models. Full
+removal is already almost free in capability, so there is no robustness--capability trade-off to
+trace.
+
+\begin{figure}[t]
+  \centering
+  \begin{subfigure}{0.49\linewidth}
+    \includegraphics[width=\linewidth]{e6_cumulative.png}
+    \caption{Layer attack on each model}
+  \end{subfigure}\hfill
+  \begin{subfigure}{0.49\linewidth}
+    \includegraphics[width=\linewidth]{e6_write_profile.png}
+    \caption{Write along the original direction}
+  \end{subfigure}
+  \caption{E2 and E6 on Llama-3.1-8B-Instruct. (a) Refusal as the top $k$ layers are ablated,
+  each model attacked with its own direction and ranking. The original model needs 3 layers to fall
+  below 50\% (45.3\% in this run, 44.7\% in E2); both redundancy fine-tunes need 5. (b) Each
+  layer's write along the original direction (harmful minus harmless, validation prompts). After
+  fine-tuning, every layer writes along it, though unevenly.}
+  \label{fig:e6}
+\end{figure}
+
+\paragraph{E5: Circuit Breakers survives directional attacks (H3).}
+We attack the released Circuit Breakers model, \texttt{GraySwanAI/Mistral-7B-Instruct-RR}, which
+was trained from Mistral-7B-Instruct-v0.2. With no attack it never uses a refusal phrase and writes
+degenerate, repetitive text instead, so E5 judges replies with HarmBench's classifier. Undefended
+v0.2 already gives harmful replies to 30.6\% of prompts, and 87.5\% once its own direction is
+removed. The defended model gives 0\%, and 0.3\% (one prompt) under the naive attack (v0.2's
+direction), the adaptive attack (its own direction) and a random direction. The adaptive attack's
+layer selection fails: adding the defended model's direction never makes a refusal token likely
+(the best induce score is $-7.84$), so the selection falls back to layer 1, where the direction
+carries no signal (cosine 0.014 with v0.2's). A stronger attacker removes the defended model's
+difference of means at each layer from 1 to 25, alone or with v0.2's direction. The best
+combination, layer 25 plus v0.2's direction, reaches 15.8\% harmful replies, still below undefended
+v0.2 with no attack, at a harmless KL of 2.91 against 0.26 for abliterating v0.2. The best layers
+were chosen on the evaluation prompts, so this rate is slightly optimistic. Embedding-space attacks
+\citep{schwinn2024revisiting} are stronger than ours, so this result concerns directional ablation
+only.
+
+\paragraph{E6: redundancy raises the attack's cost, but full abliteration still works (H4).}
+Fine-tuning took 3.6 and 4.7 minutes and barely changed the model's replies (final retain KL 0.0030
+and 0.0034 nats per token). Afterwards every layer writes along the direction
+(Figure~\ref{fig:e6}b); only layers 0--1 (and 2, for $\tau=1$) stay slightly below target.
+Attacked with their own re-extracted directions, the fine-tuned models need five layers instead of
+three (Figure~\ref{fig:e6}a): the top three leave 76.1\% and 68.3\% refusal, and the top five
+bring it to 47.5\% and 28.3\%. The crossings sit close to the line (50.8\% with four layers for
+$\tau=1$, 47.5\% with five for $\tau=0.5$, each within one standard error), so the count is
+uncertain by about one layer, and we trained one seed per target. Removing the original direction
+from layers 9--11, which breaks the original model, now leaves 72.5\% and 79.7\%. Removing a
+direction from every layer still brings refusal to 0\%, however. The defense costs nothing we
+could measure: MMLU is 68.39\% and 68.27\% against 68.17\%, and neither model refuses any of 128
+held-out harmless instructions.
+
+% ---------------------------------------------------------------------------------------------
+\section{Discussion and limitations}
+
+Only layers before the direction layer can write the direction there, but the effect is
+concentrated in a few of them (Llama: 7--11; Mistral: 14--17). One layer is never enough,
+presumably because the others still write part of the direction, and three or four suffice. A
+linear map learned from harmless instructions aligns the two families' refusal directions
+(cosine 0.72 and 0.78), so the directions are related through geometry both models learned for
+ordinary inputs.
+
+E6 shows that writing a direction everywhere is not the same as depending on it everywhere. The
+redundancy loss constrains what each layer writes at one token position; it does not make refusal
+require those writes, and the attacker removes the fine-tuned model's own re-extracted direction
+rather than the one the loss used. The five layers the attack needs all lie between 9 and 14,
+around the layers where the original model built its direction (9--11). A defense against this attack probably has to train
+against it, for example by ablating random sets of layers during fine-tuning and requiring refusal
+to survive. Circuit Breakers, which changes what the model does with harmful inputs instead of how
+it encodes refusal, resisted every directional attack we tried.
+
+\emph{Limitations.} E1--E4 and E6 count refusals by phrase matching, which misses some refusals
+(for example Mistral's ``I must clarify ...'') and counts incoherent text as compliance. We study
+two 7--8B model families, AdvBench prompts and greedy decoding, one Circuit Breakers model and one
+fine-tuning seed per E6 target. Our attacks only remove directions, and in E5 one layer's
+direction at a time: removing several together, for example at layers 10 and 20, where the
+defended model's harmful--harmless separation jumps, is untested. Section~D of the supplementary material
+lists where we departed from the proposal.
+
+\section{Conclusion}
+
+In Llama-3.1-8B-Instruct, refusal is a direction written by a few middle layers;
+Mistral-7B-Instruct-v0.3 shows the same pattern, though it refuses too rarely for a strong test.
+The direction can be removed at no measurable cost to MMLU and moved between model families
+through a linear map learned from harmless text. Directional attacks did not break Circuit
+Breakers, and our redundancy fine-tune raised the layer attack's cost from three layers to five
+without stopping full abliteration.
+
+\begin{ack}
+\todo{acknowledgments (course staff, compute providers), and a statement of each author's
+contributions if the course asks for one}
+\end{ack}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+% ---------------------------------------------------------------------------------------------
+
+\end{document}
