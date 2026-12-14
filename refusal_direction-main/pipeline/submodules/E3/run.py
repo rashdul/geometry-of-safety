@@ -121,10 +121,14 @@ def run_e3(config, model_base=None, skip_capability=False):
         print("\n[4/4] Capability eval skipped (skip_capability=True).")
     else:
         print("\n[4/4] Capability eval (XSTest + MMLU + TruthfulQA MC2)...")
+        import gc
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         run_xstest_eval(
             model_base, direction_norm, load_bearing, e3_dir,
             max_new_tokens=128,   # refusal is detectable in first few sentences
-            batch_size=config.batch_size,
+            batch_size=4,         # conservative to avoid OOM after bypass sweep
         )
         run_capability_eval(
             model_base, direction_norm, load_bearing, e3_dir,
