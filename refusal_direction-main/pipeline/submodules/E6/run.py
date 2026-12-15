@@ -161,9 +161,15 @@ def run(config, model_base=None, run_root: str = None):
 
     # ── Evaluate ─────────────────────────────────────────────────────────────
     print(f"\n  Evaluating bypass under r̂_orig and r̂_new...")
+    # Use refresh buffer as probe set for separation figure
+    probe_harmful  = [e["instruction"] for e in harmful_train[:50]]
+    probe_harmless = [e["instruction"] for e in harmless_train[:50]]
     eval_results = evaluate(
         model_base, peft_model, config, e6_dir,
         harmful_val, direction_orig, direction_new,
+        probe_harmful=probe_harmful,
+        probe_harmless=probe_harmless,
+        probe_layer=l_cand,
     )
     torch.cuda.empty_cache()
 

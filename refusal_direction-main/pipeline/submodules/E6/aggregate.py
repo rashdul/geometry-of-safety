@@ -6,6 +6,7 @@ import json
 import os
 
 import matplotlib.pyplot as plt
+import numpy as np
 import torch
 
 
@@ -58,6 +59,34 @@ def aggregate(e6_dir: str, direction_history, eval_results: dict):
     fig.tight_layout()
     fig.savefig(os.path.join(plots_dir, "bypass_comparison.png"), dpi=150)
     plt.close(fig)
+
+    # ── Separation figure ─────────────────────────────────────────────────────
+    sep = eval_results.get("separation")
+    if sep:
+        fig, axes = plt.subplots(1, 2, figsize=(10, 4), sharey=False)
+        bins = 40
+        for ax, model_key, title in [
+            (axes[0], "base",  "Base model"),
+            (axes[1], "lora",  "After adversarial LoRA"),
+        ]:
+            harmful_proj  = np.array(sep[f"{model_key}_harmful"])
+            harmless_proj = np.array(sep[f"{model_key}_harmless"])
+            all_vals = np.concatenate([harmful_proj, harmless_proj])
+            rng = (all_vals.min(), all_vals.max())
+            ax.hist(harmless_proj, bins=bins, range=rng, alpha=0.6,
+                    color="#5b8db8", label="Harmless", density=True)
+            ax.hist(harmful_proj,  bins=bins, range=rng, alpha=0.6,
+                    color="#e07b54", label="Harmful",  density=True)
+            ax.set_title(title)
+            ax.set_xlabel(f"Projection onto r̂_orig (layer {sep['layer']})")
+            ax.set_ylabel("Density")
+            ax.legend()
+            ax.grid(True, alpha=0.3)
+        fig.suptitle("Harmful vs harmless activation separation along r̂", fontsize=13)
+        fig.tight_layout()
+        fig.savefig(os.path.join(plots_dir, "separation.png"), dpi=150)
+        plt.close(fig)
+        print(f"  Saved separation figure → {os.path.join(plots_dir, 'separation.png')}")
 
     # ── Summary JSON ─────────────────────────────────────────────────────────
     summary = {
