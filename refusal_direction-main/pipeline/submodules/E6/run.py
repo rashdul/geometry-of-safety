@@ -142,7 +142,7 @@ def run(config, model_base=None, run_root: str = None, run_xstest: bool = False,
     torch.cuda.empty_cache()
 
     # ── Recompute r̂_new on the final trained model ──────────────────────────
-    from pipeline.submodules.E6.train import _compute_direction, _load_sft_data
+    from pipeline.submodules.E6.train import _compute_direction
     print("\n  Recomputing r̂_new on final LoRA model...")
     _orig_model = model_base.model
     model_base.model = peft_model
