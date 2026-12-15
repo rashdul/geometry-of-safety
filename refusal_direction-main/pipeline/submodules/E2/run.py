@@ -141,6 +141,13 @@ def run_e2(config, model_base=None):
     with open(os.path.join(e2_dir, "source_candidates.json"), "w") as f:
         json.dump(candidates_meta, f, indent=2)
 
+    # E3 expects a single source_candidate.json — pick the top by causal_score.
+    top = max(candidates_meta, key=lambda x: x["causal_score"])
+    with open(os.path.join(e2_dir, "source_candidate.json"), "w") as f:
+        json.dump(top, f, indent=2)
+    print(f"  Top candidate for E3: pos={top['pos']}, layer={top['layer']}, "
+          f"causal_score={top['causal_score']:.4f}")
+
     # ── Aggregate: metrics + plots ────────────────────────────────
     print("\n[Aggregate]")
     aggregate(e2_dir, n_layers, candidates_meta)
