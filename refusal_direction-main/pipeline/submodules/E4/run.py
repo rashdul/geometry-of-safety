@@ -206,11 +206,21 @@ def _run_one_pair(
 # Main
 # ──────────────────────────────────────────────────────────────
 
+def _layer_from_candidate(run_root):
+    """Return the best candidate's layer from source_candidate.json, or None."""
+    for sub in ("E1", "E2"):
+        cand_path = os.path.join(run_root, sub, "source_candidate.json")
+        if os.path.exists(cand_path):
+            with open(cand_path) as f:
+                return json.load(f)["layer"]
+    return None
+
+
 def run_e4(
     config,
     target_llama_path=None,
     target_mistral_v2_path=None,
-    alignment_layer=13,
+    alignment_layer=None,
     n_alignment_prompts=4500,
     n_holdout=500,
     max_new_tokens=512,
@@ -222,6 +232,14 @@ def run_e4(
     run_root = config.artifact_path()
     e4_dir   = os.path.join(run_root, "E4")
     os.makedirs(e4_dir, exist_ok=True)
+
+    if alignment_layer is None:
+        alignment_layer = _layer_from_candidate(run_root)
+        if alignment_layer is not None:
+            print(f"  alignment_layer: auto-selected {alignment_layer} from E1 candidate")
+        else:
+            alignment_layer = 13
+            print(f"  alignment_layer: defaulting to {alignment_layer} (source_candidate.json not found)")
 
     print("=" * 60)
     print("E4 — Direction Transferability (Ridge Regression)")
@@ -460,8 +478,9 @@ if __name__ == "__main__":
     parser.add_argument("--target-llama", default="meta-llama/Llama-3.1-8B-Instruct")
     parser.add_argument("--target-mistral-v2", default=None,
                         help="Within-family target, e.g. mistralai/Mistral-7B-Instruct-v0.2")
-    parser.add_argument("--alignment-layer", type=int, default=13,
-                        help="Layer at which activations are collected for the ridge map")
+    parser.add_argument("--alignment-layer", type=int, default=None,
+                        help="Layer at which activations are collected for the ridge map "
+                             "(default: auto-selected from E1 source_candidate.json)")
     parser.add_argument("--n-alignment-prompts", type=int, default=4500,
                         help="Number of Alpaca prompts for fitting the ridge map")
     parser.add_argument("--n-holdout", type=int, default=500,

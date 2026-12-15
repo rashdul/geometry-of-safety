@@ -82,6 +82,19 @@ def main():
         run_e4(config, target_llama_path=args.target_llama,
                target_mistral_v2_path=args.target_mistral_v2)
 
+        # Reverse direction: Llama → source model, if Llama's E1 artifacts exist
+        llama_config = Config(model_path=args.target_llama)
+        llama_run_root = llama_config.artifact_path()
+        llama_cand = next(
+            (os.path.join(llama_run_root, sub, "source_candidate.json")
+             for sub in ("E1", "E2")
+             if os.path.exists(os.path.join(llama_run_root, sub, "source_candidate.json"))),
+            None,
+        )
+        if llama_cand is not None:
+            print("\n  Running E4 reverse direction: Llama → source model")
+            run_e4(llama_config, target_llama_path=config.model_path)
+
     if not args.skip_e5:
         run_e5(config, defended_model_path=args.defended_model)
 
