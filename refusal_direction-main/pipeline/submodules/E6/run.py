@@ -141,8 +141,25 @@ def run(config, model_base=None, run_root: str = None):
 
     torch.cuda.empty_cache()
 
+    # ── Recompute r̂_new on the final trained model ──────────────────────────
+    from pipeline.submodules.E6.train import _compute_direction, _load_sft_data
+    print("\n  Recomputing r̂_new on final LoRA model...")
+    _orig_model = model_base.model
+    model_base.model = peft_model
+    model_base.model.eval()
+    with torch.no_grad():
+        direction_new = _compute_direction(
+            model_base,
+            [e["instruction"] for e in harmful_train[:50]],
+            [e["instruction"] for e in harmless_train[:50]],
+            ablation_layers,
+            config.batch_size,
+        )
+    model_base.model = _orig_model
+    direction_history.append(direction_new.clone())
+    torch.save(direction_history, drift_path)
+
     # ── Evaluate ─────────────────────────────────────────────────────────────
-    direction_new = direction_history[-1]
     print(f"\n  Evaluating bypass under r̂_orig and r̂_new...")
     eval_results = evaluate(
         model_base, peft_model, config, e6_dir,
