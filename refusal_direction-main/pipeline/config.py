@@ -13,7 +13,7 @@ class Config:
                                # last 20% of train is held out for AUROC scoring (never used elsewhere)
     n_val: int = 150            # examples used for KL, bypass, steering (never seen by AUROC)
     batch_size: int = 16       # forward-pass batch size (reduce if OOM)
-    n_positions: int = 15       # token positions back from end-of-instruction
+    n_positions: int = 4       # token positions back from end-of-instruction
 
     # ── Candidate filters ────────────────────────────────────────────────────
     auroc_min: float = 0.95     # minimum AUROC on val to keep a candidate
@@ -27,7 +27,7 @@ class Config:
     # are considered a single "cluster" — only the best-scoring layer per cluster
     # per position is run end-to-end.  Lower = more candidates; higher = fewer.
     direction_sim_threshold: float = 0.85
-    top_n: int = 20             # max candidates to run bypass + steering on
+    top_n: int = 10             # max candidates to run bypass + steering on
 
     # ── Generation ───────────────────────────────────────────────────────────
     max_new_tokens: int = 256

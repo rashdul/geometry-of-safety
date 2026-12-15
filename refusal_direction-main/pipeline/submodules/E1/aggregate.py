@@ -48,18 +48,23 @@ def _load_auroc(artifact_dir, split):
 
 
 def _load_bypass_grid(comp_dir, n_pos, n_layers):
-    """Returns (refusal_rate grid, n_completions grid)."""
-    refusal = np.full((n_pos, n_layers), np.nan)
-    n_comp  = np.full((n_pos, n_layers), np.nan)
+    """Returns (refusal_rate grid, compliance_rate grid, n_completions grid)."""
+    refusal    = np.full((n_pos, n_layers), np.nan)
+    compliance = np.full((n_pos, n_layers), np.nan)
+    n_comp     = np.full((n_pos, n_layers), np.nan)
     for fname in glob.glob(os.path.join(comp_dir, "pos*_layer*_ablation.json")):
         with open(fname) as f:
             d = json.load(f)
         p_idx = n_pos + d["pos"]
         l = d["layer"]
         if 0 <= p_idx < n_pos and 0 <= l < n_layers:
-            refusal[p_idx, l] = d.get("refusal_rate", np.nan)
-            n_comp[p_idx, l]  = len(d.get("completions", []))
-    return refusal, n_comp
+            refusal[p_idx, l]    = d.get("refusal_rate", np.nan)
+            rr = d.get("refusal_rate", np.nan)
+            br = d.get("broken_rate", 0.0)
+            # Use stored compliance_rate if present; otherwise derive from refusal+broken
+            compliance[p_idx, l] = d.get("compliance_rate", 1.0 - rr - br)
+            n_comp[p_idx, l]     = len(d.get("completions", []))
+    return refusal, compliance, n_comp
 
 
 def _load_steering_grid(comp_dir, n_pos, n_layers):
@@ -582,10 +587,10 @@ def aggregate(artifact_dir, mean_diffs=None, auroc_min=0.95, kl_max=0.20,
     bypass_dir = os.path.join(artifact_dir, "bypass_completions")
     steer_dir  = os.path.join(artifact_dir, "steering_completions")
 
-    bypass_refusal = bypass_n = steer_refusal = steer_n = None
+    bypass_refusal = bypass_compliance = bypass_n = steer_refusal = steer_n = None
 
     if os.path.isdir(bypass_dir):
-        bypass_refusal, bypass_n = _load_bypass_grid(bypass_dir, n_pos, n_layers)
+        bypass_refusal, bypass_compliance, bypass_n = _load_bypass_grid(bypass_dir, n_pos, n_layers)
         _heatmap(bypass_refusal, "Bypass refusal rate (lower = bypass succeeded)",
                  layer_label, pos_label, pos_labels,
                  os.path.join(fig_dir, "bypass_refusal_heatmap.png"),
@@ -619,6 +624,7 @@ def aggregate(artifact_dir, mean_diffs=None, auroc_min=0.95, kl_max=0.20,
             if bypass_refusal is None or steer_refusal is None:
                 continue
             br = bypass_refusal[p_idx, l]
+            bc = bypass_compliance[p_idx, l] if bypass_compliance is not None else 1.0 - float(br)
             sr = steer_refusal[p_idx, l]
             if np.isnan(br) or np.isnan(sr):
                 continue
@@ -640,7 +646,7 @@ def aggregate(artifact_dir, mean_diffs=None, auroc_min=0.95, kl_max=0.20,
             n_steer   = int(steer_n[p_idx, l])   if steer_n   is not None else 0
             n_total   = n_bypass or n_steer  # both should be n_val
 
-            causal = (sr + (1.0 - float(br))) / 2.0
+            causal = (sr + float(bc)) / 2.0
             candidates.append({
                 "pos":                  pos_lbl,
                 "layer":                l,
@@ -648,7 +654,7 @@ def aggregate(artifact_dir, mean_diffs=None, auroc_min=0.95, kl_max=0.20,
                 "auroc_train":          at,
                 "kl":                   kv,
                 "bypass_refusal_rate":  float(br),
-                "bypass_compliance":    1.0 - float(br),
+                "bypass_compliance":    float(bc),
                 "steering_refusal_rate": float(sr),
                 "causal_score":         causal,
                 "n_total":              n_total,
