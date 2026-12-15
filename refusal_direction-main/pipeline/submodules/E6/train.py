@@ -230,7 +230,9 @@ def train_adversarial_lora(
             peft_model.train()
             torch.cuda.empty_cache()
 
-        hooks = _ablation_hooks(model_base, current_direction, ablation_layers)
+        train_layers = list(range(model_base.model.config.num_hidden_layers)) \
+            if getattr(config, "e6_ablate_all_layers", False) else ablation_layers
+        hooks = _ablation_hooks(model_base, current_direction, train_layers)
 
         # Sample a mixed batch (half harmful, half harmless)
         h_idx  = random.sample(range(len(train_harmful_instr)),  min(bs, len(train_harmful_instr)))

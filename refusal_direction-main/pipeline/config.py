@@ -36,10 +36,11 @@ class Config:
     # ── E6: Adversarial Directional Ablation LoRA ───────────────────────────
     e6_lora_rank: int = 16
     e6_lora_alpha: int = 32
-    e6_lr: float = 2e-4
-    e6_train_steps: int = 500
+    e6_lr: float = 5e-5
+    e6_train_steps: int = 1500
     e6_refresh_every: int = 50    # steps between r̂ recomputes (hooks OFF)
     e6_ablation_layers: list = field(default_factory=list)  # [] = use E2 load-bearing window
+    e6_ablate_all_layers: bool = True  # ablate all layers during training (not just load-bearing)
 
     # ── Run ──────────────────────────────────────────────────────────────────
     run_tag: str = ""         # appended to output folder; change to start a fresh run
