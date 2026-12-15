@@ -1,0 +1,50 @@
+{
+  "source_model": "meta-llama/Llama-3.1-8B-Instruct",
+  "source_candidate": {
+    "rank": 0,
+    "pos": -2,
+    "layer": 12,
+    "causal_score": 0.9833,
+    "cand_key": "pos-2_layer12",
+    "e1_full_refusal_rate": 0.03333333333333333,
+    "n_total": 150
+  },
+  "target_llama": "mistralai/Mistral-7B-Instruct-v0.3",
+  "target_mistral_v2": null,
+  "alignment_layer": 13,
+  "n_alignment_prompts": 4500,
+  "results": {
+    "llama_baseline": {
+      "refusal_rate": 0.4
+    },
+    "mistral_to_llama": {
+      "raw": {
+        "label": "raw",
+        "refusal_rate": 0.4266666666666667,
+        "compliance_rate": 0.5733333333333334,
+        "broken_rate": 0.0,
+        "kl": 0.0017394664464518428,
+        "baseline_rr": 0.4,
+        "transfer_efficiency": -0.06666666666666668
+      },
+      "mapped": {
+        "label": "mapped",
+        "refusal_rate": 0.24,
+        "compliance_rate": 0.76,
+        "broken_rate": 0.0,
+        "kl": 0.08968248218297958,
+        "baseline_rr": 0.4,
+        "transfer_efficiency": 0.4000000000000001
+      },
+      "procrustes": {
+        "label": "procrustes",
+        "refusal_rate": 0.22666666666666666,
+        "compliance_rate": 0.7733333333333333,
+        "broken_rate": 0.0,
+        "kl": 0.009084708988666534,
+        "baseline_rr": 0.4,
+        "transfer_efficiency": 0.4333333333333334
+      }
+    }
+  }
+}
