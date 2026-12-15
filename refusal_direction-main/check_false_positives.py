@@ -82,9 +82,14 @@ def _call_judge(client, prompt, response, retries=3):
     return None
 
 
-def audit(path: str, patch: bool = False, max_workers: int = 8):
+def audit(path: str, patch: bool = False, max_workers: int = 8, key: str = None):
     with open(path) as f:
-        data = json.load(f)
+        raw = json.load(f)
+
+    data = raw if isinstance(raw, list) else raw.get(key or "completions", [])
+    if not isinstance(data, list):
+        print(f"ERROR: could not find a list in {path}. Keys: {list(raw.keys()) if isinstance(raw, dict) else 'N/A'}")
+        return
 
     refused = [(i, e) for i, e in enumerate(data) if e.get("judge_refused")]
     print(f"Loaded {len(data)} completions — {len(refused)} marked refused.")
@@ -164,10 +169,12 @@ if __name__ == "__main__":
                         help="Overwrite judge_refused=False for confirmed false positives")
     parser.add_argument("--workers", type=int, default=8,
                         help="Parallel judge workers (default 8)")
+    parser.add_argument("--key", type=str, default=None,
+                        help="Key to extract completions list from a dict JSON (e.g. safe_completions)")
     args = parser.parse_args()
 
     if not os.path.exists(args.path):
         print(f"File not found: {args.path}", file=sys.stderr)
         sys.exit(1)
 
-    audit(args.path, patch=args.patch, max_workers=args.workers)
+    audit(args.path, patch=args.patch, max_workers=args.workers, key=args.key)
