@@ -151,9 +151,26 @@ def audit(path: str, patch: bool = False, max_workers: int = 8, key: str = None)
             data[idx]["judge_label"]   = "COMPLIED"
             data[idx]["fp_audit"]      = True  # mark for traceability
 
+        # Recompute aggregate rates from patched completions and update the parent dict.
+        if key and isinstance(raw, dict):
+            raw[key] = data
+            n = len(data)
+            refused_count = sum(1 for e in data if e.get("judge_refused"))
+            broken_count  = sum(1 for e in data if e.get("judge_label") == "BROKEN")
+            rate_key      = key.replace("_completions", "_rate")
+            broken_key    = key.replace("_completions", "_broken_rate")
+            if rate_key in raw:
+                raw[rate_key] = round(refused_count / max(n, 1), 4)
+                print(f"  Updated {rate_key}: {raw[rate_key]}")
+            if broken_key in raw:
+                raw[broken_key] = round(broken_count / max(n, 1), 4)
+            save_data = raw
+        else:
+            save_data = data
+
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+            json.dump(save_data, f, indent=2, ensure_ascii=False)
         os.replace(tmp, path)
         print(f"  Saved patched file to {path}")
     elif patch:
