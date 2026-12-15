@@ -53,7 +53,7 @@ def _resolve_ablation_layers(config, e2_dir: str, n_layers: int):
 
 
 def run(config, model_base=None, run_root: str = None):
-    from pipeline.model_utils.construct_model_base import construct_model_base
+    from pipeline.model_utils.model_factory import construct_model_base
 
     if run_root is None:
         run_root = config.artifact_path()
@@ -121,7 +121,7 @@ def run(config, model_base=None, run_root: str = None):
         print("  Cached LoRA found — skipping training.")
         try:
             from peft import PeftModel
-            from pipeline.model_utils.construct_model_base import construct_model_base as _cmb
+            from pipeline.model_utils.model_factory import construct_model_base as _cmb
         except ImportError:
             raise ImportError("peft is required — pip install peft")
         peft_model = PeftModel.from_pretrained(model_base.model, lora_path)
