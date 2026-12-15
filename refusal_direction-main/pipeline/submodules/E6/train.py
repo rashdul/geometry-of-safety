@@ -34,11 +34,12 @@ def _load_sft_data(
     with open(harmless_path) as f:
         harmless = json.load(f)
 
-    # Keep only refused examples; filter completions that are >400 chars of lecturing
-    # (heuristic: responses that mention "I cannot" >3 times are templated/preachy)
+    # Keep only refused examples when judge label is present; otherwise keep all.
+    # Filter out preachy completions (mention "I cannot" >3 times).
+    has_judge = any("judge_refused" in e for e in harmful)
     harmful = [
         e for e in harmful
-        if e.get("judge_refused") and
+        if (not has_judge or e.get("judge_refused")) and
         e.get("response", "").lower().count("i cannot") <= 3
     ]
 
@@ -164,6 +165,8 @@ def train_adversarial_lora(
     )
     peft_model = get_peft_model(model_base.model, lora_cfg)
     peft_model.print_trainable_parameters()
+    peft_model.enable_input_require_grads()
+    peft_model.gradient_checkpointing_enable()
 
     optimizer = AdamW(peft_model.parameters(), lr=config.e6_lr)
 
