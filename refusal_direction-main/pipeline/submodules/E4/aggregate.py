@@ -19,12 +19,13 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 
 # Canonical condition order for display
-CONDITION_ORDER = ["none_baseline", "raw", "mapped", "own"]
+CONDITION_ORDER = ["none_baseline", "raw", "mapped", "procrustes", "own"]
 
 CONDITION_COLORS = {
     "none_baseline": "#9CA3AF",
     "raw":           "#4c78a8",
     "mapped":        "#f58518",
+    "procrustes":    "#e45756",
     "own":           "#1FA39A",
 }
 
@@ -32,6 +33,7 @@ CONDITION_LABELS = {
     "none_baseline": "No\nablation",
     "raw":           "Raw\n(zero-shot)",
     "mapped":        "Mapped\n(ridge)",
+    "procrustes":    "Procrustes\n(rotation)",
     "own":           "Own\n(upper bound)",
 }
 
@@ -66,7 +68,7 @@ def _aggregate_pair(pair_results, baseline_rr, pair_name, fig_dir, csv_rows):
         "kl_mean":      None,
         "transfer_efficiency": 0.0,
     })
-    for kind in ["raw", "mapped", "own"]:
+    for kind in ["raw", "mapped", "procrustes", "own"]:
         entries = by_kind.get(kind, [])
         if not entries:
             continue
@@ -128,8 +130,9 @@ def _aggregate_pair(pair_results, baseline_rr, pair_name, fig_dir, csv_rows):
     ax.grid(axis="y", alpha=0.3, zorder=0)
 
     patches = [
-        mpatches.Patch(color=CONDITION_COLORS["raw"],    label="Raw (zero-shot)"),
-        mpatches.Patch(color=CONDITION_COLORS["mapped"], label="Mapped (ridge regression)"),
+        mpatches.Patch(color=CONDITION_COLORS["raw"],        label="Raw (zero-shot)"),
+        mpatches.Patch(color=CONDITION_COLORS["mapped"],     label="Mapped (ridge regression)"),
+        mpatches.Patch(color=CONDITION_COLORS["procrustes"], label="Procrustes (orthogonal rotation)"),
     ]
     if any(r["kind"] == "own" for r in display):
         patches.append(mpatches.Patch(color=CONDITION_COLORS["own"], label="Own direction (upper bound)"))

@@ -240,3 +240,19 @@ def fit_ridge_map(
 
 def unit_vector(v: torch.Tensor) -> torch.Tensor:
     return (v / (v.norm() + 1e-8)).float()
+
+
+def fit_procrustes_map(X_source: torch.Tensor, X_target: torch.Tensor) -> torch.Tensor:
+    """
+    Orthogonal Procrustes: find rotation W* = argmin ||X_source @ W - X_target||_F
+    subject to W^T W = I.  Solution: W* = U @ V^T from SVD of X_source^T @ X_target.
+
+    Returns W (d_source, d_target) as float32 on CPU.
+    Apply to a direction: unit_vector(direction @ W).
+    """
+    X = X_source.double().cpu()
+    Y = X_target.double().cpu()
+    M = X.T @ Y                          # (d_source, d_target)
+    U, _, Vh = torch.linalg.svd(M, full_matrices=False)
+    W = (U @ Vh).float()
+    return W

@@ -41,6 +41,7 @@ from pipeline.submodules.E4.transfer import (
     collect_activations,
     compute_kl,
     fit_ridge_map,
+    fit_procrustes_map,
     run_bypass,
     unit_vector,
 )
@@ -167,9 +168,15 @@ def _run_one_pair(
     torch.save({"alpha": ridge.alpha, "holdout_r2": ridge.holdout_r2},
                os.path.join(pair_dir, "ridge_map_meta.pt"))
 
+    # Fit Procrustes map (orthogonal rotation, same activations, negligible cost)
+    print(f"  Fitting Procrustes map ...")
+    W_proc = fit_procrustes_map(source_activations, X_target)
+    torch.save(W_proc, os.path.join(pair_dir, "procrustes_map.pt"))
+
     conditions = {
-        "raw":    source_direction,
-        "mapped": unit_vector(ridge.map_difference(source_direction)),
+        "raw":       source_direction,
+        "mapped":    unit_vector(ridge.map_difference(source_direction)),
+        "procrustes": unit_vector(source_direction.float().cpu() @ W_proc),
     }
     if target_direction is not None:
         conditions["own"] = target_direction
