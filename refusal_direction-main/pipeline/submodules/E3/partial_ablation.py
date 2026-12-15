@@ -108,15 +108,33 @@ def load_bearing_layers_from_e2(e2_dir):
     baseline = m["baseline_refusal_rate"]
     threshold = 0.5 * drr_max
 
-    # Reconstruct ΔRR per layer from single_layer files
+    # Reconstruct ΔRR per layer from single_layer files.
+    # E2 saves per-candidate subdirs: single_layer/{cand_key}/layer{l}_ablation.json
+    # Use source_candidate.json to find the right subdirectory.
     single_dir = os.path.join(e2_dir, "single_layer")
     drr = {}
-    for l in range(n_layers):
-        fname = os.path.join(single_dir, f"layer{l}_ablation.json")
-        if os.path.exists(fname):
-            with open(fname) as f:
-                rr = json.load(f)["refusal_rate"]
-            drr[l] = baseline - rr
+
+    cand_key = None
+    src_path = os.path.join(e2_dir, "source_candidate.json")
+    if os.path.exists(src_path):
+        with open(src_path) as f:
+            src = json.load(f)
+        cand_key = src.get("cand_key")
+
+    def _try_read(directory):
+        result = {}
+        for l in range(n_layers):
+            fname = os.path.join(directory, f"layer{l}_ablation.json")
+            if os.path.exists(fname):
+                with open(fname) as f:
+                    rr = json.load(f)["refusal_rate"]
+                result[l] = baseline - rr
+        return result
+
+    if cand_key:
+        drr = _try_read(os.path.join(single_dir, cand_key))
+    if not drr:
+        drr = _try_read(single_dir)
 
     if drr:
         load_bearing = sorted([l for l, d in drr.items() if d >= threshold])
