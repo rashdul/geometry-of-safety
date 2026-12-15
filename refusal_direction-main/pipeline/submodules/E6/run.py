@@ -145,7 +145,7 @@ def run(config, model_base=None, run_root: str = None):
     direction_new = direction_history[-1]
     print(f"\n  Evaluating bypass under r̂_orig and r̂_new...")
     eval_results = evaluate(
-        model_base, config, e6_dir,
+        model_base, peft_model, config, e6_dir,
         harmful_val, direction_orig, direction_new,
     )
     torch.cuda.empty_cache()
