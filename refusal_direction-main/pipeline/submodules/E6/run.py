@@ -157,3 +157,15 @@ def run(config, model_base=None, run_root: str = None):
     if _owns_model:
         del model_base
         torch.cuda.empty_cache()
+
+
+if __name__ == "__main__":
+    import argparse
+    from pipeline.config import Config
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", required=True)
+    args = parser.parse_args()
+
+    cfg = Config(model_path=args.model)
+    run(cfg)
