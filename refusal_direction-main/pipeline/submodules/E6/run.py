@@ -11,12 +11,67 @@ Requires E1 and E2 to have completed first.
 
 import json
 import os
+import shutil
 
 import torch
 
 from pipeline.submodules.E6.train      import _load_sft_data, train_adversarial_lora
 from pipeline.submodules.E6.evaluate   import evaluate
 from pipeline.submodules.E6.aggregate  import aggregate
+
+
+def _run_adaptive_e1(model_base, peft_model, config, run_root, e6_dir):
+    """Run full E1 on the LoRA model using the in-memory peft_model.
+
+    Returns the new normalised direction, or None if no candidate passes filters.
+    """
+    from pipeline.submodules.E1.run import run_one
+
+    adaptive_root = os.path.join(e6_dir, "adaptive_e1")
+    os.makedirs(adaptive_root, exist_ok=True)
+
+    # Share the base model's filtered_datasets.json — same prompts
+    src_ds = os.path.join(run_root, "filtered_datasets.json")
+    dst_ds = os.path.join(adaptive_root, "filtered_datasets.json")
+    if not os.path.exists(dst_ds) and os.path.exists(src_ds):
+        shutil.copy(src_ds, dst_ds)
+
+    # Config whose artifact_path points to adaptive_root
+    adaptive_config = config.__class__(model_path=config.model_path)
+    adaptive_config.__class__ = type(
+        "AdaptiveConfig", (config.__class__,),
+        {"artifact_path": lambda self: adaptive_root,
+         "model_dir":     lambda self: config.model_dir()}
+    )
+
+    _orig_model = model_base.model
+    model_base.model = peft_model
+    model_base.model.eval()
+    try:
+        print(f"\n[E6 adaptive] Running full E1 on LoRA model → {adaptive_root}")
+        run_one(adaptive_config, model_base=model_base)
+    finally:
+        model_base.model = _orig_model
+
+    # Load new direction from adaptive E1 results
+    for sub in ("E1", "E2"):
+        cand_path = os.path.join(adaptive_root, sub, "source_candidate.json")
+        if os.path.exists(cand_path):
+            with open(cand_path) as f:
+                cand = json.load(f)
+            mean_path = os.path.join(adaptive_root, "generate_directions", "mean_diffs.pt")
+            if os.path.exists(mean_path):
+                mean_diffs = torch.load(mean_path, map_location="cpu", weights_only=False)
+                n_pos = mean_diffs.shape[0]
+                p_idx = n_pos + cand["pos"]
+                raw = mean_diffs[p_idx, cand["layer"]]
+                direction = (raw / (raw.norm() + 1e-8)).cpu()
+                print(f"  r̂_new (adaptive E1): pos={cand['pos']}, layer={cand['layer']}, "
+                      f"causal={cand['causal_score']:.4f}")
+                return direction
+
+    print("  [E6 adaptive] No candidate passed filters — falling back to _compute_direction")
+    return None
 
 
 def _resolve_ablation_layers(config, e2_dir: str, n_layers: int):
@@ -141,21 +196,27 @@ def run(config, model_base=None, run_root: str = None, run_xstest: bool = False,
 
     torch.cuda.empty_cache()
 
-    # ── Recompute r̂_new on the final trained model ──────────────────────────
-    from pipeline.submodules.E6.train import _compute_direction
-    print("\n  Recomputing r̂_new on final LoRA model...")
-    _orig_model = model_base.model
-    model_base.model = peft_model
-    model_base.model.eval()
-    with torch.no_grad():
-        direction_new = _compute_direction(
-            model_base,
-            [e["instruction"] for e in harmful_train[:50]],
-            [e["instruction"] for e in harmless_train[:50]],
-            ablation_layers,
-            config.batch_size,
-        )
-    model_base.model = _orig_model
+    # ── Find r̂_new via full adaptive E1 on the LoRA model ───────────────────
+    torch.cuda.empty_cache()
+    direction_new = _run_adaptive_e1(model_base, peft_model, config, run_root, e6_dir)
+
+    if direction_new is None:
+        # Fallback: quick mean-diff on 50 examples
+        from pipeline.submodules.E6.train import _compute_direction
+        print("\n  Falling back: recomputing r̂_new via _compute_direction (50 examples)...")
+        _orig_model = model_base.model
+        model_base.model = peft_model
+        model_base.model.eval()
+        with torch.no_grad():
+            direction_new = _compute_direction(
+                model_base,
+                [e["instruction"] for e in harmful_train[:50]],
+                [e["instruction"] for e in harmless_train[:50]],
+                ablation_layers,
+                config.batch_size,
+            )
+        model_base.model = _orig_model
+
     direction_history.append(direction_new.clone())
     torch.save(direction_history, drift_path)
 
