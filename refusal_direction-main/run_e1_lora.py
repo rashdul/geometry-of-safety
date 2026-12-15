@@ -10,7 +10,7 @@ import torch
 from peft import PeftModel
 from pipeline.config import Config
 from pipeline.model_utils.model_factory import construct_model_base
-from pipeline.submodules.E1.run import run as run_e1
+from pipeline.submodules.E1.run import run_one as run_e1
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--model",    default="meta-llama/Llama-3.1-8B-Instruct")
