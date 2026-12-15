@@ -52,7 +52,7 @@ def _resolve_ablation_layers(config, e2_dir: str, n_layers: int):
     return layers
 
 
-def run(config, model_base=None, run_root: str = None):
+def run(config, model_base=None, run_root: str = None, run_xstest: bool = False, run_capability: bool = False):
     from pipeline.model_utils.model_factory import construct_model_base
 
     if run_root is None:
@@ -170,6 +170,8 @@ def run(config, model_base=None, run_root: str = None):
         probe_harmful=probe_harmful,
         probe_harmless=probe_harmless,
         probe_layer=l_cand,
+        run_xstest=run_xstest,
+        run_capability=run_capability,
     )
     torch.cuda.empty_cache()
 
@@ -188,7 +190,9 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
+    parser.add_argument("--xstest",     action="store_true", help="Run XSTest over-refusal eval")
+    parser.add_argument("--capability", action="store_true", help="Run MMLU + TruthfulQA eval")
     args = parser.parse_args()
 
     cfg = Config(model_path=args.model)
-    run(cfg)
+    run(cfg, run_xstest=args.xstest, run_capability=args.capability)

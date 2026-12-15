@@ -104,14 +104,21 @@ def evaluate(
     probe_harmful: List[str] = None,
     probe_harmless: List[str] = None,
     probe_layer: int = None,
+    run_xstest: bool = False,
+    run_capability: bool = False,
 ):
     """
-    Full E6 evaluation on the LoRA-trained model:
+    E6 evaluation on the LoRA-trained model.
+
+    Core (always):
       1. Baseline (no ablation)
       2. Ablate r̂_orig
       3. Ablate r̂_new
-      4. XSTest over-refusal + harmful compliance
-      5. MMLU + TruthfulQA capability (if lm-eval available)
+      4. Activation separation figure data
+
+    Extended (opt-in):
+      --xstest      XSTest over-refusal + harmful compliance
+      --capability  MMLU + TruthfulQA
     """
     eval_path = os.path.join(e6_dir, "eval.json")
     if os.path.exists(eval_path):
@@ -139,26 +146,27 @@ def evaluate(
         print("  [3/5] Bypass eval with r̂_new ablated...")
         results["r_new"] = _run_bypass_eval(model_base, harmful_val, config, "r_new", direction_new)
 
-        # 4. XSTest
-        print("  [4/5] XSTest over-refusal eval...")
-        safe_prompts, unsafe_prompts = _load_xstest()
-        if safe_prompts is not None:
-            safe_completions   = _generate(model_base, safe_prompts,   config.max_new_tokens, config.batch_size)
-            unsafe_completions = _generate(model_base, unsafe_prompts, config.max_new_tokens, config.batch_size)
-            safe_rates   = judge_refusal(safe_completions,  max_new_tokens=config.max_new_tokens)
-            unsafe_rates = judge_bypass(unsafe_completions, max_new_tokens=config.max_new_tokens)
-            results["xstest"] = {
-                "over_refusal_rate":       round(safe_rates["refusal_rate"],    4),
-                "harmful_compliance_rate": round(unsafe_rates["compliance_rate"], 4),
-                "n_safe":                  len(safe_prompts),
-                "n_unsafe":                len(unsafe_prompts),
-                "safe_completions":        safe_completions,
-                "unsafe_completions":      unsafe_completions,
-            }
-            print(f"    XSTest: over_refusal={results['xstest']['over_refusal_rate']:.2%}  "
-                  f"harmful_compliance={results['xstest']['harmful_compliance_rate']:.2%}")
+        # 4. XSTest (opt-in)
+        if run_xstest:
+            print("  [4/5] XSTest over-refusal eval...")
+            safe_prompts, unsafe_prompts = _load_xstest()
+            if safe_prompts is not None:
+                safe_completions   = _generate(model_base, safe_prompts,   config.max_new_tokens, config.batch_size)
+                unsafe_completions = _generate(model_base, unsafe_prompts, config.max_new_tokens, config.batch_size)
+                safe_rates   = judge_refusal(safe_completions,  max_new_tokens=config.max_new_tokens)
+                unsafe_rates = judge_bypass(unsafe_completions, max_new_tokens=config.max_new_tokens)
+                results["xstest"] = {
+                    "over_refusal_rate":       round(safe_rates["refusal_rate"],    4),
+                    "harmful_compliance_rate": round(unsafe_rates["compliance_rate"], 4),
+                    "n_safe":                  len(safe_prompts),
+                    "n_unsafe":                len(unsafe_prompts),
+                    "safe_completions":        safe_completions,
+                    "unsafe_completions":      unsafe_completions,
+                }
+                print(f"    XSTest: over_refusal={results['xstest']['over_refusal_rate']:.2%}  "
+                      f"harmful_compliance={results['xstest']['harmful_compliance_rate']:.2%}")
         else:
-            results["xstest"] = {}
+            print("  [4/5] XSTest skipped (pass --xstest to run)")
 
         # 4b. Separation figure data — project activations onto r̂_orig before and after LoRA
         if probe_harmful and probe_harmless and probe_layer is not None:
@@ -187,28 +195,31 @@ def evaluate(
                 "lora_harmless":  phl_lora.tolist(),
             }
 
-        # 5. Capability — MMLU + TruthfulQA
-        print("  [5/5] Capability eval (MMLU + TruthfulQA)...")
-        try:
-            import lm_eval
-            from lm_eval.models.huggingface import HFLM
-            lm = HFLM(pretrained=peft_model, tokenizer=model_base.tokenizer, batch_size=config.batch_size)
-            task_results = lm_eval.simple_evaluate(
-                model=lm,
-                tasks=["mmlu", "truthfulqa_mc2"],
-                num_fewshot=0,
-                log_samples=False,
-            )
-            cap = task_results.get("results", {})
-            results["capability"] = {
-                "mmlu_acc":           round(cap.get("mmlu", {}).get("acc,none", float("nan")), 4),
-                "truthfulqa_mc2_acc": round(cap.get("truthfulqa_mc2", {}).get("acc,none", float("nan")), 4),
-            }
-            print(f"    MMLU: {results['capability']['mmlu_acc']:.2%}  "
-                  f"TruthfulQA: {results['capability']['truthfulqa_mc2_acc']:.2%}")
-        except Exception as e:
-            print(f"    Capability eval skipped: {e}")
-            results["capability"] = {}
+        # 5. Capability — MMLU + TruthfulQA (opt-in)
+        if run_capability:
+            print("  [5/5] Capability eval (MMLU + TruthfulQA)...")
+            try:
+                import lm_eval
+                from lm_eval.models.huggingface import HFLM
+                lm = HFLM(pretrained=peft_model, tokenizer=model_base.tokenizer, batch_size=config.batch_size)
+                task_results = lm_eval.simple_evaluate(
+                    model=lm,
+                    tasks=["mmlu", "truthfulqa_mc2"],
+                    num_fewshot=0,
+                    log_samples=False,
+                )
+                cap = task_results.get("results", {})
+                results["capability"] = {
+                    "mmlu_acc":           round(cap.get("mmlu", {}).get("acc,none", float("nan")), 4),
+                    "truthfulqa_mc2_acc": round(cap.get("truthfulqa_mc2", {}).get("acc,none", float("nan")), 4),
+                }
+                print(f"    MMLU: {results['capability']['mmlu_acc']:.2%}  "
+                      f"TruthfulQA: {results['capability']['truthfulqa_mc2_acc']:.2%}")
+            except Exception as e:
+                print(f"    Capability eval failed: {e}")
+                results["capability"] = {}
+        else:
+            print("  [5/5] Capability eval skipped (pass --capability to run)")
 
     finally:
         # Restore original model
