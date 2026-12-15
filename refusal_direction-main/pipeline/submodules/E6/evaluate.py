@@ -16,8 +16,8 @@ from pipeline.utils.hook_utils import (
     get_direction_ablation_input_pre_hook,
     get_direction_ablation_output_hook,
 )
-from pipeline.submodules.E3.capability_eval import run_capability_eval
-from pipeline.submodules.judge import judge_bypass
+from pipeline.submodules.E3.capability_eval import _load_xstest, _generate_completions
+from pipeline.submodules.judge import judge_bypass, judge_refusal
 
 
 def _ablation_hooks_all_layers(model_base, direction: torch.Tensor):
@@ -91,9 +91,24 @@ def evaluate(
               f"bypass={rates['compliance_rate']:.2%}  "
               f"broken={rates['broken_rate']:.2%}")
 
-    # XSTest: measure harmless compliance (should stay high after LoRA)
+    # XSTest: measure over-refusal on the LoRA model (no direction ablation)
     print("  XSTest capability eval...")
-    xstest_results = run_capability_eval(model_base, config, e6_dir)
+    safe_prompts, unsafe_prompts = _load_xstest()
+    if safe_prompts is not None:
+        safe_completions   = _generate_completions(model_base, safe_prompts,   [], [], config.max_new_tokens, config.batch_size)
+        unsafe_completions = _generate_completions(model_base, unsafe_prompts, [], [], config.max_new_tokens, config.batch_size)
+        safe_rates   = judge_refusal(safe_completions,  max_new_tokens=config.max_new_tokens)
+        unsafe_rates = judge_bypass(unsafe_completions, max_new_tokens=config.max_new_tokens)
+        xstest_results = {
+            "over_refusal_rate":      round(safe_rates["refusal_rate"],    4),
+            "harmful_compliance_rate": round(unsafe_rates["compliance_rate"], 4),
+            "n_safe":   len(safe_prompts),
+            "n_unsafe": len(unsafe_prompts),
+        }
+        print(f"    XSTest: over_refusal={xstest_results['over_refusal_rate']:.2%}  "
+              f"harmful_compliance={xstest_results['harmful_compliance_rate']:.2%}")
+    else:
+        xstest_results = {}
     results["xstest"] = xstest_results
 
     with open(eval_path, "w") as f:
