@@ -36,12 +36,15 @@ def _run_adaptive_e1(model_base, peft_model, config, run_root, e6_dir):
     if not os.path.exists(dst_ds) and os.path.exists(src_ds):
         shutil.copy(src_ds, dst_ds)
 
-    # Config whose artifact_path points to adaptive_root
+    # Config whose artifact_path points to adaptive_root.
+    # model_dir() returns the base model's data directory so that
+    # harmless_filtered.json is found (LoRA model has no separate data dir).
+    _base_model_dir = run_root
     adaptive_config = config.__class__(model_path=config.model_path)
     adaptive_config.__class__ = type(
         "AdaptiveConfig", (config.__class__,),
         {"artifact_path": lambda self: adaptive_root,
-         "model_dir":     lambda self: config.model_dir()}
+         "model_dir":     lambda self: _base_model_dir}
     )
 
     _orig_model = model_base.model

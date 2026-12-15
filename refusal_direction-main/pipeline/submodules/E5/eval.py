@@ -142,17 +142,20 @@ def run_adaptive_e1(defended_model_path, base_run_root, e5_dir):
     if not os.path.exists(dst_ds):
         shutil.copy(src_ds, dst_ds)
 
-    # Config pointing output to adaptive_root, using defended model path
+    # Config pointing output to adaptive_root.
+    # model_dir() must return the BASE model's data directory so that
+    # harmless_filtered.json and harmful_filtered.json are found — the
+    # RR model never generated its own copies of those files.
+    _base_model_dir = base_run_root  # base_run_root IS the base model's artifact_path,
+    # but model_dir() strips the run_tag suffix. Use base_run_root directly since
+    # the data files (harmless_filtered.json) live in artifact_path for base models
+    # with no run_tag (artifact_path == model_dir when run_tag is empty).
+
     defended_config = Config(model_path=defended_model_path)
-    # Override artifact_path by setting run_tag so it goes to adaptive_root
-    # Instead: monkey-patch artifact_path to return adaptive_root
     defended_config.__class__ = type(
         "AdaptiveConfig", (Config,),
         {"artifact_path": lambda self: adaptive_root,
-         "model_dir":     lambda self: os.path.join(
-             os.path.dirname(os.path.dirname(adaptive_root)),
-             os.path.basename(defended_model_path.rstrip("/"))
-         )}
+         "model_dir":     lambda self: _base_model_dir}
     )
 
     print(f"\n[E5 adaptive] Running full E1 on {defended_model_path}")
