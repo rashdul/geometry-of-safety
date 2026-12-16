@@ -180,9 +180,15 @@ def run_adaptive_e1(defended_model_path, base_run_root, e5_dir):
             top = df.iloc[0].to_dict()
             top["rank"] = 0
             top["cand_key"] = f"pos{int(top['pos'])}_layer{int(top['layer'])}"
+            import math
+            def _clean(v):
+                if isinstance(v, float) and math.isnan(v):
+                    return None
+                if isinstance(v, float) and v == int(v):
+                    return int(v)
+                return v
             with open(cand_out, "w") as f:
-                json.dump({k: (int(v) if isinstance(v, float) and v == int(v) else v)
-                           for k, v in top.items()}, f, indent=2)
+                json.dump({k: _clean(v) for k, v in top.items()}, f, indent=2)
             print(f"  source_candidate.json written: pos={int(top['pos'])}, "
                   f"layer={int(top['layer'])}, causal={top['causal_score']:.4f}")
 
