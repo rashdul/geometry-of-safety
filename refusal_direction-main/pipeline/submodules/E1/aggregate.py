@@ -554,6 +554,14 @@ def aggregate(artifact_dir, mean_diffs=None, auroc_min=0.95, kl_max=0.20,
                  vmin=0.0, cmap="YlOrRd")
 
     if kl is not None:
+        if kl.shape != auroc_val.shape:
+            # Pad or trim KL to match auroc_val shape (can differ in adaptive runs)
+            padded = np.full_like(auroc_val, np.nan)
+            r = min(kl.shape[0], auroc_val.shape[0])
+            c = min(kl.shape[1], auroc_val.shape[1])
+            padded[:r, :c] = kl[:r, :c]
+            kl = padded
+    if kl is not None:
         score = auroc_val - 0.5 * kl
         mask  = (auroc_val < auroc_min) | (kl > kl_max)
         if auroc_train is not None:
