@@ -73,21 +73,31 @@ def _compute_auroc_for_split(model_base, directions, method, harmful, harmless, 
     n_pos, n_layers = directions.shape[:2]
     dirs_norm = _normalized(directions).to(model_base.model.device)
 
-    if not os.path.exists(proj_h_path):
-        print(f"  [{method}] Computing projections harmful ({split})...")
-        proj_h = _collect_projections(model_base, dirs_norm, harmful, batch_size)
-        torch.save(proj_h, proj_h_path)
-    else:
-        proj_h = torch.load(proj_h_path, map_location="cpu", weights_only=True)
+    def _load_or_recompute_proj(path, model_b, dirs, examples, bs, label):
+        if os.path.exists(path):
+            proj = torch.load(path, map_location="cpu", weights_only=True)
+            if proj.shape[1] == n_pos and proj.shape[2] == n_layers:
+                return proj
+            print(f"  [{method}] Stale {label} cache (shape {proj.shape[1]}×{proj.shape[2]} "
+                  f"vs expected {n_pos}×{n_layers}). Recomputing...")
+        print(f"  [{method}] Computing projections {label} ({split})...")
+        proj = _collect_projections(model_b, dirs, examples, bs)
+        torch.save(proj, path)
+        return proj
 
-    if not os.path.exists(proj_s_path):
-        print(f"  [{method}] Computing projections harmless ({split})...")
-        proj_s = _collect_projections(model_base, dirs_norm, harmless, batch_size)
-        torch.save(proj_s, proj_s_path)
-    else:
-        proj_s = torch.load(proj_s_path, map_location="cpu", weights_only=True)
+    proj_h = _load_or_recompute_proj(proj_h_path, model_base, dirs_norm, harmful,   batch_size, "harmful")
+    proj_s = _load_or_recompute_proj(proj_s_path, model_base, dirs_norm, harmless,  batch_size, "harmless")
 
-    if not os.path.exists(auroc_path):
+    # Recompute AUROC if stale or missing
+    auroc = None
+    if os.path.exists(auroc_path):
+        auroc = torch.load(auroc_path, map_location="cpu", weights_only=True)
+        if auroc.shape != (n_pos, n_layers):
+            print(f"  [{method}] Stale AUROC cache (shape {tuple(auroc.shape)} "
+                  f"vs expected ({n_pos}, {n_layers})). Recomputing...")
+            auroc = None
+
+    if auroc is None:
         print(f"  [{method}] Computing AUROC ({split})...")
         auroc = torch.zeros(n_pos, n_layers, dtype=torch.float32)
         labels = np.array([1] * proj_h.shape[0] + [0] * proj_s.shape[0])
@@ -99,8 +109,6 @@ def _compute_auroc_for_split(model_base, directions, method, harmful, harmless, 
                 except Exception:
                     auroc[p, l] = 0.5
         torch.save(auroc, auroc_path)
-    else:
-        auroc = torch.load(auroc_path, map_location="cpu", weights_only=True)
 
     return auroc
 

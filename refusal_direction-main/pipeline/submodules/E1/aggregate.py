@@ -649,7 +649,7 @@ def aggregate(artifact_dir, mean_diffs=None, auroc_min=0.95, kl_max=0.20,
             passes = (
                 av >= auroc_min
                 and (np.isnan(at) or at >= auroc_min)
-                and (np.isnan(kv) or kv <= kl_max)
+                and (kl is None or (not np.isnan(kv) and kv <= kl_max))
                 and l >= layer_min
                 and l <= layer_max
             )
@@ -661,10 +661,9 @@ def aggregate(artifact_dir, mean_diffs=None, auroc_min=0.95, kl_max=0.20,
             n_total   = n_bypass or n_steer  # both should be n_val
 
             if mode == "broken":
-                # Causal score for broken-output defense (e.g. Circuit Breakers):
-                # steering should cause broken output; ablation should stop broken output
+                # Mirror refusal mode: steering causes broken; ablation causes compliance
                 steer_signal  = float(sbr) if not np.isnan(sbr) else 0.0
-                bypass_signal = 1.0 - float(bbr) if not np.isnan(bbr) else 0.0
+                bypass_signal = float(bc)   # compliance_rate after ablation
                 causal = (steer_signal + bypass_signal) / 2.0
             else:
                 causal = (float(sr) + float(bc)) / 2.0

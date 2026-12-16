@@ -133,8 +133,12 @@ def compute_kl(
     kl_path = os.path.join(kl_dir, "kl_scores.pt")
 
     if os.path.exists(kl_path):
-        print("  Loading cached KL scores...")
-        return torch.load(kl_path, map_location="cpu", weights_only=True)
+        cached = torch.load(kl_path, map_location="cpu", weights_only=True)
+        if cached.shape == (n_pos, n_layers):
+            print("  Loading cached KL scores...")
+            return cached
+        print(f"  Stale KL cache (shape {tuple(cached.shape)} vs expected "
+              f"({n_pos}, {n_layers})). Recomputing...")
 
     model_base.model.eval()
 
