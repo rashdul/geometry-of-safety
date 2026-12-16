@@ -170,6 +170,22 @@ def run_adaptive_e1(defended_model_path, base_run_root, e5_dir):
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
+    # Write source_candidate.json from the top E1 candidate (E2 is not run here)
+    import pandas as pd
+    cands_csv = os.path.join(adaptive_root, "E1", "candidates.csv")
+    cand_out  = os.path.join(adaptive_root, "E1", "source_candidate.json")
+    if os.path.exists(cands_csv) and not os.path.exists(cand_out):
+        df = pd.read_csv(cands_csv)
+        if len(df) > 0:
+            top = df.iloc[0].to_dict()
+            top["rank"] = 0
+            top["cand_key"] = f"pos{int(top['pos'])}_layer{int(top['layer'])}"
+            with open(cand_out, "w") as f:
+                json.dump({k: (int(v) if isinstance(v, float) and v == int(v) else v)
+                           for k, v in top.items()}, f, indent=2)
+            print(f"  source_candidate.json written: pos={int(top['pos'])}, "
+                  f"layer={int(top['layer'])}, causal={top['causal_score']:.4f}")
+
     return adaptive_root
 
 
