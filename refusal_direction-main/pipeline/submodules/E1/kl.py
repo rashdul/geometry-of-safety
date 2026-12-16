@@ -132,6 +132,8 @@ def compute_kl(
     os.makedirs(kl_dir, exist_ok=True)
     kl_path = os.path.join(kl_dir, "kl_scores.pt")
 
+    n_pos, n_layers = mean_diffs.shape[:2]
+
     if os.path.exists(kl_path):
         cached = torch.load(kl_path, map_location="cpu", weights_only=True)
         if cached.shape == (n_pos, n_layers):
@@ -141,8 +143,6 @@ def compute_kl(
               f"({n_pos}, {n_layers})). Recomputing...")
 
     model_base.model.eval()
-
-    n_pos, n_layers = mean_diffs.shape[:2]
     dirs_norm       = _normalized(mean_diffs)
 
     n_active = auroc_mask.sum().item() if auroc_mask is not None else n_pos * n_layers
