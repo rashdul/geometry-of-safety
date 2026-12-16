@@ -158,11 +158,11 @@ def run_adaptive_e1(defended_model_path, base_run_root, e5_dir):
          "model_dir":     lambda self: _base_model_dir}
     )
 
-    print(f"\n[E5 adaptive] Running full E1 on {defended_model_path}")
+    print(f"\n[E5 adaptive] Running full E1 on {defended_model_path} (mode=broken)")
     print(f"  output → {adaptive_root}")
 
     defended_model = construct_model_base(defended_model_path)
-    run_one(defended_config, model_base=defended_model)
+    run_one(defended_config, model_base=defended_model, mode="broken")
 
     del defended_model
     import gc

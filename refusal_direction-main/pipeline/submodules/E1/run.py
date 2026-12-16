@@ -220,7 +220,7 @@ def _select_candidates(config, e1_dir, n_layers, mean_diffs):
 # Single-model run
 # ──────────────────────────────────────────────────────────────
 
-def run_one(config, model_base=None):
+def run_one(config, model_base=None, mode="refusal"):
     """
     Run the full E1 pipeline for config.model_path.
 
@@ -349,6 +349,7 @@ def run_one(config, model_base=None):
         mean_diffs=active_dirs,
         auroc_min=config.auroc_min, kl_max=config.kl_max,
         layer_min=config.layer_min, layer_max=config.layer_max,
+        mode=mode,
     )
 
     print(f"\nDone. Results in: {e1_dir}")
