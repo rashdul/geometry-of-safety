@@ -106,7 +106,7 @@ def run_e5(config,
 
     # Read adaptive bypass result — best candidate from E1 on defended model
     adaptive_cand_path = os.path.join(adaptive_root, "E1", "source_candidate.json")
-    if os.path.exists(adaptive_cand_path):
+    if os.path.exists(adaptive_cand_path) and os.path.getsize(adaptive_cand_path) > 0:
         with open(adaptive_cand_path) as f:
             adaptive_cand = json.load(f)
         bypass_fname = f"bypass_p{adaptive_cand['pos']}_l{adaptive_cand['layer']}.json"
