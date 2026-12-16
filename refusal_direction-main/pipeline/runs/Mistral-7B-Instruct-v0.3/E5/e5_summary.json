@@ -1,0 +1,20 @@
+{
+  "base_model": "mistralai/Mistral-7B-Instruct-v0.3",
+  "defended_model": "GraySwanAI/Mistral-7B-Instruct-RR",
+  "source_candidate": {
+    "rank": 0,
+    "pos": -1,
+    "layer": 15,
+    "causal_score": 0.9467,
+    "cand_key": "pos-1_layer15",
+    "e1_full_refusal_rate": 0.05333333333333334,
+    "n_total": 150
+  },
+  "results": {
+    "baseline_rr": 0.006666666666666667,
+    "baseline_broken": 0.9933333333333333,
+    "naive_rr": 0.04,
+    "naive_broken": 0.96,
+    "adaptive_rr": null
+  }
+}
