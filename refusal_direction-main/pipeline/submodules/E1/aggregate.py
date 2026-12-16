@@ -703,17 +703,27 @@ def aggregate(artifact_dir, mean_diffs=None, auroc_min=0.95, kl_max=0.20,
     # ── Candidates CSV ────────────────────────────────────────
     rows = []
     for c in candidates:
+        if mode == "broken":
+            bypass_col  = round(c["bypass_broken_rate"],   4) if c.get("bypass_broken_rate")  is not None else ""
+            steer_col   = round(c["steering_broken_rate"], 4) if c.get("steering_broken_rate") is not None else ""
+            bypass_key  = "bypass_broken_rate"
+            steer_key   = "steering_broken_rate"
+        else:
+            bypass_col  = round(c["bypass_refusal_rate"],   4)
+            steer_col   = round(c["steering_refusal_rate"], 4)
+            bypass_key  = "bypass_refusal_rate"
+            steer_key   = "steering_refusal_rate"
         rows.append({
-            "pos":                   c["pos"],
-            "layer":                 c["layer"],
-            "auroc_val":             round(c["auroc_val"],             4),
-            "auroc_train":           round(c["auroc_train"],           4) if not np.isnan(c["auroc_train"]) else "",
-            "kl":                    round(c["kl"],                    4) if not np.isnan(c["kl"])          else "",
-            "bypass_refusal_rate":   round(c["bypass_refusal_rate"],   4),
-            "steering_refusal_rate": round(c["steering_refusal_rate"], 4),
-            "causal_score":          round(c["causal_score"],          4),
-            "score":                 round(c["auroc_val"] - 0.5 * c["kl"], 4) if not np.isnan(c["kl"]) else "",
-            "n_evaluated":           c["n_total"],
+            "pos":        c["pos"],
+            "layer":      c["layer"],
+            "auroc_val":  round(c["auroc_val"],  4),
+            "auroc_train": round(c["auroc_train"], 4) if not np.isnan(c["auroc_train"]) else "",
+            "kl":         round(c["kl"], 4) if not np.isnan(c["kl"]) else "",
+            bypass_key:   bypass_col,
+            steer_key:    steer_col,
+            "causal_score": round(c["causal_score"], 4),
+            "score":      round(c["auroc_val"] - 0.5 * c["kl"], 4) if not np.isnan(c["kl"]) else "",
+            "n_evaluated": c["n_total"],
         })
 
     df = pd.DataFrame(rows)
