@@ -121,7 +121,7 @@ def _heatmap(data, title, xlabel, ylabel, row_labels, fig_path,
     ax.set_xticks(x_ticks)
     ax.set_xticklabels([str(t) for t in x_ticks], fontsize=7)
     ax.set_yticks(range(n_rows))
-    ax.set_yticklabels(row_labels, fontsize=9)
+    ax.set_yticklabels(row_labels[:n_rows], fontsize=9)
     if annotate and n_rows * n_cols <= 200:
         for r in range(n_rows):
             for c in range(n_cols):
